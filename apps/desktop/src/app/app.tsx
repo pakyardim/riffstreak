@@ -1,13 +1,8 @@
-// Uncomment this line to use CSS modules
-// import styles from './app.module.css';
-import NxWelcome from './nx-welcome';
+import '../styles.css';
+import { HomePage } from './pages/home-page';
 
 export function App() {
-  return (
-    <div>
-      <NxWelcome title="desktop" />
-    </div>
-  );
+  return <HomePage />;
 }
 
 export default App;

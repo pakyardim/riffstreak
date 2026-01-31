@@ -1,9 +1,9 @@
 {
   "recommendations": [
-    "nrwl.angular-console",
-    "esbenp.prettier-vscode",
-    "ms-playwright.playwright",
     "dbaeumer.vscode-eslint",
-    "firsttris.vscode-jest-runner"
+    "esbenp.prettier-vscode",
+    "nrwl.angular-console",
+    "firsttris.vscode-jest-runner",
+    "ms-vscode.vscode-typescript-next"
   ]
 }
