@@ -1,0 +1,17 @@
+{
+  "name": "api-hub-e2e",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "implicitDependencies": ["api-hub"],
+  "projectType": "application",
+  "targets": {
+    "e2e": {
+      "executor": "@nx/jest:jest",
+      "outputs": ["{workspaceRoot}/coverage/{e2eProjectRoot}"],
+      "options": {
+        "jestConfig": "apps/api-hub-e2e/jest.config.cts",
+        "passWithNoTests": true
+      },
+      "dependsOn": ["api-hub:build", "api-hub:serve"]
+    }
+  }
+}
