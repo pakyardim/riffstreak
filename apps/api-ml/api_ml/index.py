@@ -14,6 +14,9 @@ from .audio_utils import (
     validate_audio,
     normalize_audio,
     get_audio_info,
+    extract_spectral_features,
+    compute_mel_spectrogram,
+    prepare_audio_for_ml,
     AudioProcessingError
 )
 from .classifier import get_classifier
@@ -51,6 +54,7 @@ def read_root():
         "status": "operational",
         "endpoints": {
             "analyze": "POST /api/audio/analyze",
+            "preprocess": "POST /api/audio/preprocess",
             "health": "GET /health"
         }
     }
@@ -83,6 +87,10 @@ async def analyze_audio(
         ge=8000,
         le=48000,
         description="Sample rate of the audio in Hz"
+    ),
+    include_features: bool = Query(
+        False,
+        description="Include spectral features in response"
     )
 ):
     """
@@ -129,6 +137,11 @@ async def analyze_audio(
         # Get audio information
         audio_info = get_audio_info(audio, sample_rate)
 
+        # Extract spectral features if requested
+        if include_features:
+            spectral_features = extract_spectral_features(audio, sample_rate)
+            audio_info["spectral_features"] = spectral_features
+
         # Classify audio
         classifier = get_classifier()
         is_guitar, confidence = classifier.classify(audio, sample_rate)
@@ -172,3 +185,89 @@ async def analyze_audio(
                 timestamp=timestamp
             ).model_dump()
         )
+
+
+@app.post("/api/audio/preprocess")
+async def preprocess_audio(
+    request: Request,
+    sample_rate: int = Query(44100, ge=8000, le=48000),
+    target_sr: int = Query(16000, ge=8000, le=48000, description="Target sample rate for ML model"),
+    n_mels: int = Query(128, ge=64, le=256, description="Number of Mel bands"),
+    include_mel_spec: bool = Query(False, description="Include Mel-spectrogram in response")
+):
+    """
+    Preprocess audio and return features for ML model input.
+
+    Returns spectral features, audio info, and optionally Mel-spectrogram.
+    """
+    timestamp = datetime.now(timezone.utc).isoformat()
+
+    try:
+        pcm_bytes = await request.body()
+
+        max_size = 10 * 1024 * 1024
+        if len(pcm_bytes) > max_size:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"Audio data too large: {len(pcm_bytes)} bytes"
+            )
+
+        # Parse and validate
+        audio = parse_pcm_audio(pcm_bytes, sample_rate=sample_rate)
+        is_valid, error_msg = validate_audio(audio, sample_rate)
+        if not is_valid:
+            raise AudioProcessingError(error_msg)
+
+        # Prepare audio for ML
+        processed_audio, metadata = prepare_audio_for_ml(
+            audio, sample_rate, target_sr=target_sr, normalize=True
+        )
+
+        # Extract features
+        spectral_features = extract_spectral_features(processed_audio, target_sr)
+
+        response_data = {
+            "timestamp": timestamp,
+            "preprocessing_metadata": metadata,
+            "spectral_features": spectral_features,
+            "audio_shape": len(processed_audio)
+        }
+
+        # Include Mel-spectrogram if requested
+        if include_mel_spec:
+            mel_spec = compute_mel_spectrogram(processed_audio, target_sr, n_mels=n_mels)
+            response_data["mel_spectrogram"] = {
+                "shape": mel_spec.shape,
+                "n_mels": n_mels,
+                "time_frames": mel_spec.shape[1],
+                # Note: returning full array would be too large, just metadata
+            }
+
+        logger.info(f"Preprocessing complete: {metadata}")
+
+        return response_data
+
+    except AudioProcessingError as e:
+        logger.error(f"Audio processing error: {str(e)}")
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=ErrorResponse(
+                error="AudioProcessingError",
+                message=str(e),
+                timestamp=timestamp
+            ).model_dump()
+        )
+
+    except Exception as e:
+        logger.error(f"Unexpected error: {str(e)}", exc_info=True)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content=ErrorResponse(
+                error="InternalServerError",
+                message="An unexpected error occurred",
+                timestamp=timestamp
+            ).model_dump()
+        )
+
+
+
