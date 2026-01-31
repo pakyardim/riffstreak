@@ -6,8 +6,8 @@
   "build": {
     "frontendDist": "../../dist/apps/desktop",
     "devUrl": "http://localhost:4200",
-    "beforeDevCommand": "pnpm dev",
-    "beforeBuildCommand": "pnpm build"
+    "beforeDevCommand": "pnpm dev:frontend",
+    "beforeBuildCommand": "pnpm nx run desktop:build"
   },
   "app": {
     "windows": [

@@ -1,0 +1,28 @@
+generator client {
+    provider        = "prisma-client-js"
+    output          = "../src/generated/client"
+    previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+    provider   = "postgresql"
+    extensions = [postgis]
+}
+
+model User {
+    id        String    @id @default(cuid())
+    email     String    @unique
+    name      String?
+    sessions  Session[]
+    createdAt DateTime  @default(now())
+}
+
+model Session {
+    id          String   @id @default(cuid())
+    userId      String
+    user        User     @relation(fields: [userId], references: [id])
+    songId      String?
+    accuracy    Float
+    rawAnalysis Json?
+    createdAt   DateTime @default(now())
+}

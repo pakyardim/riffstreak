@@ -1,0 +1,19 @@
+{
+  "name": "db-main",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/db-main/src",
+  "projectType": "library",
+  "tags": [],
+  "targets": {
+    "build": {
+      "executor": "@nx/js:swc",
+      "outputs": ["{options.outputPath}"],
+      "options": {
+        "outputPath": "dist/libs/db-main",
+        "main": "libs/db-main/src/index.ts",
+        "tsConfig": "libs/db-main/tsconfig.lib.json",
+        "assets": ["libs/db-main/*.md"]
+      }
+    }
+  }
+}

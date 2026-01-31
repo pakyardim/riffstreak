@@ -59,6 +59,19 @@
           "buildTarget": "api-hub:build:production"
         }
       }
+    },
+    "db-up": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "docker-compose up -d"
+      }
+    },
+    "migrate": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "npx prisma migrate dev",
+        "cwd": "apps/api-hub"
+      }
     }
   },
   "tags": []
