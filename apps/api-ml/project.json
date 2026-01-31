@@ -57,6 +57,13 @@
         "outputFile": "reports/apps/api-ml/pylint.txt"
       }
     },
+    "serve": {
+      "executor": "@nxlv/python:run-commands",
+      "options": {
+        "command": "poetry run uvicorn api_ml.index:app --reload --port 8000",
+        "cwd": "apps/api-ml"
+      }
+    },
     "test": {
       "executor": "@nxlv/python:run-commands",
       "outputs": [

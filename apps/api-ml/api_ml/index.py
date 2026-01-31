@@ -1,3 +1,7 @@
+from fastapi import FastAPI
 
-def hello():
-    return "Hello api-ml"
+app = FastAPI()
+
+@app.get("/")
+def read_root():
+    return {"message": "Hello from api-ml"}
