@@ -3,11 +3,13 @@
   "version": "0.0.0",
   "license": "MIT",
   "scripts": {
+    "postinstall": "pnpm db:generate",
     "dev:services": "nx run-many -t serve -p api-hub api-ml",
     "dev:app": "tauri dev",
     "dev:frontend": "nx run desktop:dev",
     "dev:all": "concurrently \"npm run dev:services\" \"npm run dev:app\"",
     "kill": "lsof -ti :3000,:8000 | xargs kill -9 2>/dev/null || true && pkill -f 'nx serve' 2>/dev/null || true && nx reset",
+    "db:generate": "npx prisma generate --schema=libs/db-main/prisma/schema.prisma",
     "db:up": "docker compose up -d",
     "db:migrate": "npx prisma migrate dev --schema=libs/db-main/prisma/schema.prisma",
     "db:studio": "npx prisma studio --schema=libs/db-main/prisma/schema.prisma",

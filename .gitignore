@@ -86,3 +86,12 @@ target/
 **/*.rs.bk
 *.pdb
 
+# Copilot instructions (personal configuration)
+.github/copilot-instructions.md
+
+# Test audio files
+*.pcm
+*.wav
+*.mp3
+test_audio.*
+
