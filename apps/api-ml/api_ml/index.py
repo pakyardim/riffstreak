@@ -63,10 +63,13 @@ def read_root():
 @app.get("/health")
 def health_check():
     """Detailed health check endpoint."""
+    classifier = get_classifier()
+    classifier_type = "yamnet" if classifier.model is not None else "fallback"
+
     return {
         "status": "healthy",
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "classifier": "mock"  # Will change to "yamnet" or "cnn" in Story 4
+        "classifier": classifier_type
     }
 
 
