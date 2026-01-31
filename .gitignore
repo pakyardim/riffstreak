@@ -86,3 +86,5 @@ target/
 **/*.rs.bk
 *.pdb
 
+# Copilot instructions (personal configuration)
+.github/copilot-instructions.md
