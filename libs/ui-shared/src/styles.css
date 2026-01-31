@@ -1,0 +1,24 @@
+/* Tailwind initialized in app styles */
+
+:root {
+  --primary-orange: 249 115 22;
+  --primary-orange-dark: 234 88 12;
+  --background: 10 10 10;
+  --background-secondary: 26 26 26;
+}
+
+.glass {
+  background-color: rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.glass-dark {
+  background-color: rgba(0, 0, 0, 0.3);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.text-glow {
+  text-shadow: 0 0 10px rgba(249, 115, 22, 0.5);
+}
