@@ -15,7 +15,8 @@
     "skipDefaultLibCheck": true,
     "baseUrl": ".",
     "paths": {
-      "@riffstreak/db-main": ["libs/db-main/src/index.ts"]
+      "@riffstreak/db-main": ["libs/db-main/src/index.ts"],
+      "@riffstreak/ui-shared": ["libs/ui-shared/src/index.ts"]
     }
   },
   "exclude": ["node_modules", "tmp"]

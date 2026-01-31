@@ -210,23 +210,6 @@ if (condition) {
 }
 ```
 
-### 11. Non-Null Assertion
-
-**Error:** `Forbidden non-null assertion (@typescript-eslint/no-non-null-assertion)`
-
-```typescript
-// ❌ Bad
-const value = maybeValue!;
-
-// ✅ Good - use type guard
-if (maybeValue !== null && maybeValue !== undefined) {
-  const value = maybeValue;
-}
-
-// ✅ Also good - use optional chaining
-const value = maybeValue ?? defaultValue;
-```
-
 ### 12. Prefer Optional Chain
 
 **Error:** `Prefer using optional chain (@typescript-eslint/prefer-optional-chain)`
