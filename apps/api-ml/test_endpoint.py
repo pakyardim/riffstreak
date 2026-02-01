@@ -126,8 +126,47 @@ def main():
         print("⚠️  FAIL: Failed with short audio")
     print()
 
-    # Test 5: Health check
-    print("Test 5: Health check endpoint")
+    # Test 5: With spectral features
+    print("Test 5: Request with spectral features")
+    try:
+        url = "http://localhost:8000/api/audio/analyze?sample_rate=44100&include_features=true"
+        response = requests.post(
+            url,
+            data=pcm_guitar,
+            headers={"Content-Type": "application/octet-stream"}
+        )
+        result = response.json()
+        if result.get("audio_info", {}).get("spectral_features"):
+            print("✅ PASS: Spectral features included")
+            print(f"   Features: {list(result['audio_info']['spectral_features'].keys())[:3]}...")
+        else:
+            print("⚠️  FAIL: No spectral features")
+    except Exception as e:
+        print(f"⚠️  FAIL: {str(e)}")
+    print()
+
+    # Test 6: Preprocessing endpoint
+    print("Test 6: Preprocessing endpoint")
+    try:
+        url = "http://localhost:8000/api/audio/preprocess?sample_rate=44100&target_sr=16000"
+        response = requests.post(
+            url,
+            data=pcm_guitar,
+            headers={"Content-Type": "application/octet-stream"}
+        )
+        result = response.json()
+        if "spectral_features" in result and "preprocessing_metadata" in result:
+            print("✅ PASS: Preprocessing endpoint works")
+            print(f"   Resampled: {result['preprocessing_metadata'].get('resampled')}")
+            print(f"   Target SR: {result['preprocessing_metadata'].get('target_sample_rate')}")
+        else:
+            print("⚠️  FAIL: Missing preprocessing data")
+    except Exception as e:
+        print(f"⚠️  FAIL: {str(e)}")
+    print()
+
+    # Test 7: Health check
+    print("Test 7: Health check endpoint")
     try:
         response = requests.get("http://localhost:8000/health")
         print(f"Status: {response.status_code}")

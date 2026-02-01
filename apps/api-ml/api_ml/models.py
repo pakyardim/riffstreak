@@ -2,8 +2,7 @@
 Data models for the audio analysis API.
 """
 
-from datetime import datetime
-from typing import Optional
+from typing import Optional, Dict
 from pydantic import BaseModel, Field
 
 
@@ -57,6 +56,10 @@ class AudioInfo(BaseModel):
     )
     is_silent: bool = Field(
         description="Whether the audio appears to be silent"
+    )
+    spectral_features: Optional[Dict[str, float]] = Field(
+        default=None,
+        description="Spectral features (centroid, rolloff, bandwidth, etc.)"
     )
 
 
