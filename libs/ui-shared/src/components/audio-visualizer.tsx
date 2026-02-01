@@ -6,10 +6,7 @@ interface AudioVisualizerProps {
   className?: string;
 }
 
-export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
-  audioStream,
-  className,
-}) => {
+export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ audioStream, className }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const animationRef = useRef<number>(0);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -52,12 +49,7 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
       const rect = canvas.getBoundingClientRect();
 
       // Prevent astronomical canvas sizes
-      if (
-        rect.width > 0 &&
-        rect.height > 0 &&
-        rect.width < 10000 &&
-        rect.height < 10000
-      ) {
+      if (rect.width > 0 && rect.height > 0 && rect.width < 10000 && rect.height < 10000) {
         const dpr = window.devicePixelRatio || 1;
 
         // Only resize if dimensions changed significantly
@@ -76,7 +68,7 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
       }
 
       // Clear canvas
-      ctx.fillStyle = 'rgba(10, 10, 10, 0.2)';
+      ctx.fillStyle = 'rgba(10, 10, 10, 0.4)'; // Increased opacity for faster fade
       ctx.fillRect(0, 0, rect.width, rect.height);
 
       const barWidth = (rect.width / bufferLength) * 2.5;
@@ -87,12 +79,7 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
         barHeight = (dataArray[i] / 255) * rect.height * 0.8;
 
         // Create gradient for each bar
-        const gradient = ctx.createLinearGradient(
-          0,
-          rect.height,
-          0,
-          rect.height - barHeight,
-        );
+        const gradient = ctx.createLinearGradient(0, rect.height, 0, rect.height - barHeight);
         gradient.addColorStop(0, '#f97316'); // primary-500
         gradient.addColorStop(0.5, '#fb923c'); // primary-400
         gradient.addColorStop(1, '#fdba74'); // primary-300
@@ -108,18 +95,13 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
         ctx.beginPath();
         ctx.moveTo(x, rect.height);
         ctx.lineTo(x, rect.height - barHeight + radius);
-        ctx.quadraticCurveTo(
-          x,
-          rect.height - barHeight,
-          x + radius,
-          rect.height - barHeight,
-        );
+        ctx.quadraticCurveTo(x, rect.height - barHeight, x + radius, rect.height - barHeight);
         ctx.lineTo(x + barWidth - radius, rect.height - barHeight);
         ctx.quadraticCurveTo(
           x + barWidth,
           rect.height - barHeight,
           x + barWidth,
-          rect.height - barHeight + radius,
+          rect.height - barHeight + radius
         );
         ctx.lineTo(x + barWidth, rect.height);
         ctx.closePath();
@@ -144,17 +126,8 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
   }, [audioStream]);
 
   return (
-    <div
-      className={cn(
-        'relative w-full h-full rounded-lg overflow-hidden glass',
-        className,
-      )}
-    >
-      <canvas
-        ref={canvasRef}
-        className="w-full h-full"
-        style={{ display: 'block' }}
-      />
+    <div className={cn('relative w-full h-full rounded-lg overflow-hidden glass', className)}>
+      <canvas ref={canvasRef} className="w-full h-full" style={{ display: 'block' }} />
       {!isActive && (
         <div className="absolute inset-0 flex items-center justify-center">
           <p className="text-white/50 text-sm">No audio input detected</p>

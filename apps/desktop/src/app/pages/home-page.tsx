@@ -1,5 +1,5 @@
 import React from 'react';
-import { SignalCheckHero, cn } from '@riffstreak/ui-shared';
+import { cn } from '@riffstreak/ui-shared';
 import {
   LayoutDashboard,
   Mic2,
@@ -14,12 +14,14 @@ import {
 } from 'lucide-react';
 import { DashboardCard } from '../components/dashboard-card';
 import { NavItem } from '../components/nav-item';
+import { PracticeSessionHero } from '../components/practice-session-hero';
 import { StatBox } from '../components/stat-box';
+import { useSession } from '../contexts/session-context';
 
 export const HomePage: React.FC = () => {
-  const handleCalibrate = () => {
-    console.info('Calibration started!');
-  };
+  const { dailyTotalTimeMs, totalTimeMs, formatTime } = useSession(); // Access context
+
+  const displayTotal = formatTime(dailyTotalTimeMs + totalTimeMs);
 
   return (
     <div className="flex h-screen bg-neutral-950 text-white overflow-hidden font-sans selection:bg-primary-500/30">
@@ -113,7 +115,7 @@ export const HomePage: React.FC = () => {
                   <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
                     <Mic2 className="w-24 h-24 rotate-12" />
                   </div>
-                  <SignalCheckHero onCalibrate={handleCalibrate} className="relative z-10" />
+                  <PracticeSessionHero className="relative z-10" />
                 </div>
 
                 {/* Recent Activity */}
@@ -143,7 +145,7 @@ export const HomePage: React.FC = () => {
                   </h3>
 
                   <div className="grid grid-cols-2 gap-4">
-                    <StatBox label="Total Time" value="14h 20m" />
+                    <StatBox label="Total Time" value={displayTotal} />
                     <StatBox label="Sessions" value="24" />
                     <StatBox label="Avg. Accuracy" value="92%" />
                     <StatBox label="XP Gained" value="12,450" />

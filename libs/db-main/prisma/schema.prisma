@@ -12,16 +12,16 @@ model User {
     id        String    @id @default(cuid())
     email     String    @unique
     name      String?
-    sessions  Session[]
+    sessions  PracticeSession[]
     createdAt DateTime  @default(now())
 }
 
-model Session {
-    id          String   @id @default(cuid())
-    userId      String
-    user        User     @relation(fields: [userId], references: [id])
-    songId      String?
-    accuracy    Float
-    rawAnalysis Json?
-    createdAt   DateTime @default(now())
+model PracticeSession {
+    id              String   @id @default(cuid())
+    sessionId       String   @unique
+    durationSeconds Int
+    endedAt         DateTime
+    createdAt       DateTime @default(now())
+
+    users User[]
 }
