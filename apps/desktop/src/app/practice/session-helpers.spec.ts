@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   compactReportForSave,
   countInUpperBoundMs,
+  isFalseStart,
   MAX_SAVED_RESULTS,
   resetPlayerAfterAbortedCountIn,
   resolveStartTick,
@@ -229,5 +230,18 @@ describe('saved report size', () => {
   it('leaves normal reports as they are', () => {
     const small = report([result(0, 0), result(1, 0)]);
     expect(compactReportForSave(small)).toBe(small);
+  });
+});
+
+describe('isFalseStart', () => {
+  it('skips the report for a few seconds or a few notes', () => {
+    expect(isFalseStart(3000, 20)).toBe(true);
+    expect(isFalseStart(30_000, 2)).toBe(true);
+    expect(isFalseStart(0, 0)).toBe(true);
+  });
+
+  it('keeps a real take', () => {
+    expect(isFalseStart(8000, 4)).toBe(false);
+    expect(isFalseStart(45_000, 60)).toBe(false);
   });
 });

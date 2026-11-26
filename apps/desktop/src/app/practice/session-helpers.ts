@@ -190,3 +190,15 @@ export function compactReportForSave(
   }
   return { ...report, results: limit > 0 ? report.results.slice(-limit) : [] };
 }
+
+/**
+ * A stopped take shorter than this (from the first note of the song), or with fewer judged
+ * notes, is a false start: it gets no report and is never saved.
+ */
+export const MIN_REPORT_DURATION_MS = 8000;
+export const MIN_REPORT_NOTES = 4;
+
+/** The stopped take was too short to be worth a report (see `MIN_REPORT_DURATION_MS`). */
+export function isFalseStart(durationMs: number, judgedNotes: number): boolean {
+  return durationMs < MIN_REPORT_DURATION_MS || judgedNotes < MIN_REPORT_NOTES;
+}

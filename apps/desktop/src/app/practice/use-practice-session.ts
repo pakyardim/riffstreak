@@ -15,6 +15,7 @@ import { AttemptSaveController, sharedAttemptOutbox } from './attempt-outbox';
 import { EMPTY_LIVE_STATS, mergeLatestResults } from './practice-utils';
 import {
   compactReportForSave,
+  isFalseStart,
   resetPlayerAfterAbortedCountIn,
   resolveStartTick,
   startTimeoutSec,
@@ -112,9 +113,19 @@ export interface UsePracticeSessionResult {
   notice: string | null;
   /** Analysis worker is running and receiving audio. */
   analysisActive: boolean;
+  /** The report on screen has not been saved yet (it is saved only through `saveReport`). */
+  reportUnsaved: boolean;
   start(): Promise<void>;
+  /** Stop the take and score it (the report is shown, nothing is saved yet). */
   stop(): void;
+  /** Throw the live take away: no report, nothing saved. */
+  cancel(): void;
+  /** Throw the live take (or the report on screen) away and start again from the same spot. */
+  restart(): void;
+  /** Save the attempt of the report on screen to the history and close the report. */
+  saveReport(): void;
   retrySaveAttempt(): void;
+  /** Close the report without saving its attempt. */
   dismissReport(): void;
   clearResults(): void;
 }
@@ -172,6 +183,8 @@ const FREE_AUTO_FINISH_SILENCE_SEC = 2.5;
 /** Free mode: when stopped early, keep this many events past the follower position. */
 const FREE_STOP_LOOKAHEAD_EVENTS = 4;
 const PREPARE_TIMEOUT_MS = 6000;
+/** Restart: wait at most this long for alphaTab to report it stopped before playing again. */
+const RESTART_WAIT_MS = 1500;
 
 function errorMessage(e: unknown, fallback: string): string {
   if (e instanceof ApiError || e instanceof Error) {
@@ -227,6 +240,10 @@ export function usePracticeSession(options: UsePracticeSessionOptions): UsePract
   const [attemptError, setAttemptError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** Attempt of the report on screen, saved only when the user keeps the take. */
+  const pendingSaveRef = useRef<{ songId: string; request: CreateAttemptRequest } | null>(null);
+  const [reportUnsaved, setReportUnsaved] = useState(false);
+  const restartTimerRef = useRef<number | null>(null);
 
   const runtimeRef = useRef<Runtime | null>(null);
   const resultsByBeatRef = useRef<Map<number, NoteResult>>(new Map());
@@ -441,6 +458,13 @@ export function usePracticeSession(options: UsePracticeSessionOptions): UsePract
 
         const stopSec = rt.stopSec ?? audioRef.current.now();
         const durationMs = Math.max(0, Math.round((stopSec - rt.beginSec) * 1000));
+        if (reason === 'stopped' && isFalseStart(durationMs, results.length)) {
+          // A false start: keep the colours on the tab, skip the report, save nothing.
+          setNotice('Short take: not scored or saved. Press R to restart from the same spot.');
+          setPhase('idle');
+          cfg.onFinished?.({ mode: rt.mode, reason, results, report: null });
+          return;
+        }
         const wholeSong =
           covered == null || (covered.startTick <= 0 && covered.endTick >= ref.totalTicks);
         const sessionReport = buildReport(ref, results, {
@@ -459,29 +483,36 @@ export function usePracticeSession(options: UsePracticeSessionOptions): UsePract
         setPhase('finished');
         cfg.onFinished?.({ mode: rt.mode, reason, results, report: sessionReport });
 
+        // Not saved yet: the user keeps the take with "Save" (see saveReport) or throws it away.
         const songId = cfg.songId;
+        pendingSaveRef.current = null;
+        setReportUnsaved(false);
         if (songId && cfg.persistAttempt !== false) {
-          saveAttempt(songId, {
-            mode: sessionReport.mode,
-            trackIndex: sessionReport.trackIndex,
-            speed: sessionReport.speed,
-            barStart: sessionReport.barRange?.[0] ?? null,
-            barEnd: sessionReport.barRange?.[1] ?? null,
-            durationMs: Math.round(sessionReport.durationMs),
-            accuracyPct: sessionReport.accuracyPct,
-            pitchAccuracyPct: sessionReport.pitchAccuracyPct,
-            timingAccuracyPct: sessionReport.timingAccuracyPct,
-            totalNotes: sessionReport.totalNotes,
-            // Capped per-note results: long loop sessions must stay under the API's body limit.
-            report: compactReportForSave(sessionReport),
-          });
+          setReportUnsaved(true);
+          pendingSaveRef.current = {
+            songId,
+            request: {
+              mode: sessionReport.mode,
+              trackIndex: sessionReport.trackIndex,
+              speed: sessionReport.speed,
+              barStart: sessionReport.barRange?.[0] ?? null,
+              barEnd: sessionReport.barRange?.[1] ?? null,
+              durationMs: Math.round(sessionReport.durationMs),
+              accuracyPct: sessionReport.accuracyPct,
+              pitchAccuracyPct: sessionReport.pitchAccuracyPct,
+              timingAccuracyPct: sessionReport.timingAccuracyPct,
+              totalNotes: sessionReport.totalNotes,
+              // Capped per-note results: long loop sessions must stay under the API's body limit.
+              report: compactReportForSave(sessionReport),
+            },
+          };
         }
       } catch (e) {
         setError(errorMessage(e, 'Could not evaluate this session.'));
         setPhase('idle');
       }
     },
-    [flushUi, handleResults, saveAttempt, setPhase]
+    [flushUi, handleResults, setPhase]
   );
 
   const finishSession = useCallback(
@@ -795,6 +826,9 @@ export function usePracticeSession(options: UsePracticeSessionOptions): UsePract
       if (finishTimerRef.current != null) {
         window.clearTimeout(finishTimerRef.current);
       }
+      if (restartTimerRef.current != null) {
+        window.clearTimeout(restartTimerRef.current);
+      }
       const rt = runtimeRef.current;
       runtimeRef.current = null;
       const player = configRef.current.api;
@@ -841,6 +875,9 @@ export function usePracticeSession(options: UsePracticeSessionOptions): UsePract
     }
     setError(null);
     setReport(null);
+    // Starting another take throws away a report that was not saved.
+    pendingSaveRef.current = null;
+    setReportUnsaved(false);
     setAttempt(null);
     setAttemptSaveState('idle');
     setAttemptError(null);
@@ -867,11 +904,89 @@ export function usePracticeSession(options: UsePracticeSessionOptions): UsePract
   }, []);
 
   const dismissReport = useCallback(() => {
+    pendingSaveRef.current = null;
+    setReportUnsaved(false);
     setReport(null);
     if (statusRef.current === 'finished') {
       setPhase('idle');
     }
   }, [setPhase]);
+
+  const saveReport = useCallback(() => {
+    const pending = pendingSaveRef.current;
+    pendingSaveRef.current = null;
+    setReportUnsaved(false);
+    if (pending) {
+      saveAttempt(pending.songId, pending.request);
+    }
+    setReport(null);
+    if (statusRef.current === 'finished') {
+      setPhase('idle');
+    }
+  }, [saveAttempt, setPhase]);
+
+  /** Drop the live take (or the report) without scoring or saving it. */
+  const abandonTake = useCallback(() => {
+    if (finishTimerRef.current != null) {
+      window.clearTimeout(finishTimerRef.current);
+      finishTimerRef.current = null;
+    }
+    const phase = statusRef.current;
+    const rt = runtimeRef.current;
+    // Cleared first: the player's "stopped" event must not finish (score) this take.
+    runtimeRef.current = null;
+    const player = configRef.current.api;
+    // While finishing, the player was already stopped and put back on the take's start.
+    if (rt && player && phase !== 'finishing') {
+      try {
+        stopPlayer(player, rt);
+      } catch (e) {
+        console.warn('[practice] could not stop playback', e);
+      }
+    }
+    pendingSaveRef.current = null;
+    setReportUnsaved(false);
+    setReport(null);
+    setNotice(null);
+    resultsByBeatRef.current.clear();
+    uiRef.current = { ...INITIAL_UI, version: uiRef.current.version + 1 };
+    flushUi();
+    setPhase('idle');
+  }, [flushUi, setPhase]);
+
+  const cancel = useCallback(() => {
+    if (restartTimerRef.current != null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    if (statusRef.current !== 'idle') {
+      abandonTake();
+    }
+  }, [abandonTake]);
+
+  const restart = useCallback(() => {
+    if (restartTimerRef.current != null) {
+      return;
+    }
+    abandonTake();
+    // alphaTab stops asynchronously (its synth runs in a worker): playing again before it
+    // reported the stop would let that late "stopped" event end the new take.
+    const player = configRef.current.api;
+    const deadline = performance.now() + RESTART_WAIT_MS;
+    const attempt = (): void => {
+      restartTimerRef.current = null;
+      if (!mountedRef.current || statusRef.current !== 'idle') {
+        return;
+      }
+      const stillPlaying = player?.playerState === alphaTab.synth.PlayerState.Playing;
+      if (stillPlaying && performance.now() < deadline) {
+        restartTimerRef.current = window.setTimeout(attempt, 30);
+        return;
+      }
+      void start();
+    };
+    restartTimerRef.current = window.setTimeout(attempt, 60);
+  }, [abandonTake, start]);
 
   return {
     status,
@@ -890,8 +1005,12 @@ export function usePracticeSession(options: UsePracticeSessionOptions): UsePract
     error,
     notice,
     analysisActive: onsetStream.active,
+    reportUnsaved,
     start,
     stop,
+    cancel,
+    restart,
+    saveReport,
     retrySaveAttempt,
     dismissReport,
     clearResults,

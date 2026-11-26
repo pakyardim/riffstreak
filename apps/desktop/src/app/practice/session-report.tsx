@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { MacButton, ProgressRing, Sheet } from '@riffstreak/ui-shared';
 import {
@@ -47,10 +47,16 @@ export interface SessionReportProps {
   report: SessionReport;
   /** Song to load the attempt history for (null = no history). */
   songId: string | null;
+  /** The take is not in the history yet: "Save" keeps it, closing throws it away. */
+  unsaved?: boolean;
   attemptSaveState: AttemptSaveState;
   attemptError: string | null;
   onRetrySave: () => void;
+  /** Save the take to the history and close. */
+  onSave?: () => void;
+  /** Throw the take away and start again from the same spot. */
   onTryAgain: () => void;
+  /** Close without saving (Esc). */
   onClose: () => void;
   /** Loop a section and/or change the speed, then close the report. */
   onPractice: (target: PracticeTarget) => void;
@@ -144,9 +150,11 @@ const LegendDot: React.FC<{ color: string; children: ReactNode }> = ({ color, ch
 export const SessionReportPanel: React.FC<SessionReportProps> = ({
   report,
   songId,
+  unsaved = false,
   attemptSaveState,
   attemptError,
   onRetrySave,
+  onSave,
   onTryAgain,
   onClose,
   onPractice,
@@ -154,6 +162,26 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
 }) => {
   const [history, setHistory] = useState<AttemptDto[] | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const canSave = unsaved && onSave != null;
+
+  // Return saves the take (unless a focused button handles the key itself).
+  const onSaveRef = useRef(onSave);
+  onSaveRef.current = onSave;
+  useEffect(() => {
+    if (!canSave) {
+      return undefined;
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      const target = e.target as HTMLElement | null;
+      if (e.key !== 'Enter' || e.repeat || target?.closest('button, a, input, textarea, select')) {
+        return;
+      }
+      e.preventDefault();
+      onSaveRef.current?.();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [canSave]);
 
   useEffect(() => {
     if (!songId || attemptSaveState === 'saving') {
@@ -214,12 +242,30 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
       width={640}
       title="Session report"
       footer={
-        <>
-          <MacButton onClick={onClose}>Done</MacButton>
-          <MacButton variant="prominent" icon={<RotateCcw />} onClick={onTryAgain}>
-            Try Again
-          </MacButton>
-        </>
+        canSave ? (
+          <>
+            <MacButton className="mr-auto" onClick={onClose} title="Close without saving (Esc)">
+              Discard
+            </MacButton>
+            <MacButton
+              icon={<RotateCcw />}
+              onClick={onTryAgain}
+              title="Discard this take and start again from the same spot"
+            >
+              Try Again
+            </MacButton>
+            <MacButton variant="prominent" onClick={onSave} title="Save to your history (Return)">
+              Save
+            </MacButton>
+          </>
+        ) : (
+          <>
+            <MacButton onClick={onClose}>Done</MacButton>
+            <MacButton variant="prominent" icon={<RotateCcw />} onClick={onTryAgain}>
+              Try Again
+            </MacButton>
+          </>
+        )
       }
     >
       <div className="space-y-6 px-5 py-5">
@@ -426,7 +472,12 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
                     </MacButton>
                   </div>
                 ) : null}
-                {attemptSaveState === 'idle' && !historyError && !history ? (
+                {canSave ? (
+                  <p className="text-secondary">
+                    Not saved yet. Press Save to add this take to your history.
+                  </p>
+                ) : null}
+                {!canSave && attemptSaveState === 'idle' && !historyError && !history ? (
                   <p className="text-secondary">Loading history…</p>
                 ) : null}
               </div>

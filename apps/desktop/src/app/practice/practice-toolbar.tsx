@@ -18,6 +18,7 @@ import {
   Hourglass,
   LoaderCircle,
   Play,
+  RotateCcw,
   Square,
   Timer,
   X,
@@ -52,6 +53,10 @@ export interface PracticeToolbarProps {
   startBlockedReason: string | null;
   onStart: () => void;
   onStop: () => void;
+  /** Throw the live take away and start again from the same spot. */
+  onRestart?: () => void;
+  /** Throw the live take away without a report. */
+  onCancel?: () => void;
   listening: boolean;
   onToggleListen: () => void;
   latencyMs: number;
@@ -87,6 +92,8 @@ const PracticeToolbarImpl: React.FC<PracticeToolbarProps> = ({
   startBlockedReason,
   onStart,
   onStop,
+  onRestart,
+  onCancel,
   listening,
   onToggleListen,
   latencyMs,
@@ -191,6 +198,27 @@ const PracticeToolbarImpl: React.FC<PracticeToolbarProps> = ({
               Space
             </Kbd>
           </MacButton>
+          {active && onRestart ? (
+            <IconButton
+              size="large"
+              label="Restart"
+              tooltip="Restart (R): throw this take away and start again from the same spot"
+              aria-keyshortcuts="R"
+              icon={<RotateCcw />}
+              disabled={status === 'preparing'}
+              onClick={onRestart}
+            />
+          ) : null}
+          {active && onCancel ? (
+            <IconButton
+              size="large"
+              label="Discard Take"
+              tooltip="Discard (Esc): stop without a report, nothing is saved"
+              aria-keyshortcuts="Escape"
+              icon={<X />}
+              onClick={onCancel}
+            />
+          ) : null}
           <MacButton
             size="large"
             icon={<Headphones />}

@@ -426,6 +426,8 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode }> = ({ dat
   const {
     start: startTake,
     stop: stopTake,
+    cancel: cancelTake,
+    restart: restartTake,
     dismissReport,
     isActive,
     status: sessionStatus,
@@ -440,13 +442,28 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode }> = ({ dat
     void startTake();
   }, [api, listening, startTake]);
 
-  // Keyboard: Space = start/stop, L = loop.
+  const restartSession = useCallback(() => {
+    setBannerDismissed(false);
+    restartTake();
+  }, [restartTake]);
+
+  // Keyboard: Space = start/stop, R = restart (throw the take away), Esc = discard, L = loop.
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target) || hasReport) {
         return;
       }
-      if (e.code === 'Space') {
+      if (e.key === 'r' || e.key === 'R') {
+        if (isActive || !listening) {
+          e.preventDefault();
+          restartSession();
+        }
+      } else if (e.key === 'Escape') {
+        if (isActive) {
+          e.preventDefault();
+          cancelTake();
+        }
+      } else if (e.code === 'Space') {
         e.preventDefault();
         if (isActive) {
           if (sessionStatus !== 'finishing') {
@@ -472,6 +489,8 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode }> = ({ dat
     listening,
     startSession,
     stopTake,
+    cancelTake,
+    restartSession,
     toggleListen,
     updateSettings,
   ]);
@@ -527,7 +546,12 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode }> = ({ dat
   const selectedTrack = summary.tracks.find((t) => t.index === settings.trackIndex);
   const trackName = selectedTrack?.name || `Track ${settings.trackIndex + 1}`;
   const selectedHasNoTab = selectedTrack != null && !hasTablature(selectedTrack);
-  const banner = session.error ?? session.notice;
+  const banner =
+    session.error ??
+    session.notice ??
+    (session.attemptSaveState === 'error' && !session.report && session.attemptError
+      ? `Attempt not saved: ${session.attemptError}`
+      : null);
 
   const artist = song.artist || summary.artist || null;
   const subtitle = [
@@ -586,6 +610,8 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode }> = ({ dat
         startBlockedReason={startBlockedReason}
         onStart={startSession}
         onStop={stopTake}
+        onRestart={restartSession}
+        onCancel={cancelTake}
         listening={listening}
         onToggleListen={toggleListen}
         latencyMs={audio.settings.latencyOffsetMs}
@@ -670,13 +696,12 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode }> = ({ dat
         <SessionReportPanel
           report={session.report}
           songId={song.id}
+          unsaved={session.reportUnsaved}
           attemptSaveState={session.attemptSaveState}
           attemptError={session.attemptError}
           onRetrySave={session.retrySaveAttempt}
-          onTryAgain={() => {
-            dismissReport();
-            startSession();
-          }}
+          onSave={session.saveReport}
+          onTryAgain={restartSession}
           onClose={dismissReport}
           onPractice={onPractice}
           onCalibrate={openSettings}
