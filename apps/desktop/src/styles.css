@@ -1,2 +1,5 @@
 @import 'tailwindcss';
 @import '@riffstreak/ui-shared/styles.css';
+
+/* ui-shared lives outside the Vite root, so tell Tailwind to scan it too. */
+@source '../../../libs/ui-shared/src';
