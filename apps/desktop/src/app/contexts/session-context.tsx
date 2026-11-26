@@ -1,283 +1,575 @@
 import React, {
   createContext,
-  useContext,
-  useState,
-  useRef,
-  useEffect,
   type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
 } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { AUDIO_WORKLET_CODE } from '../constants/audio-worklet';
+import {
+  computeDailyTotalSeconds,
+  type LocalPracticeSession,
+  parseServerDailyTotal,
+  type ServerDailyTotal,
+} from './daily-total';
+import { PracticeSessionOutbox } from './practice-session-outbox';
+import {
+  ANALYSIS_WINDOW_SEC,
+  countPracticeMs,
+  createSessionId,
+  finalSessionDurationMs,
+  formatDuration,
+  GUITAR_CONFIDENCE_THRESHOLD,
+  INTERFACE_GATE_DB,
+  localDayKey,
+  MIC_ACTIVITY_THRESHOLD_DB,
+  PLAYING_INDICATOR_MS,
+  shouldEndSession,
+  YAMNET_SAMPLE_RATE,
+  YAMNET_WINDOW_SAMPLES,
+} from './practice-tracker';
+import { API_BASE_URL } from '../api/songs-api';
+import { useAudioInputControls } from '../audio/audio-input-context';
+import {
+  LinearResampler,
+  meanSquareToDb,
+  measureBlock,
+  WindowAccumulator,
+} from '../audio/audio-utils';
+import type { InputSourceKind } from '../audio/audio-types';
 
+export type SessionStatus = 'initializing' | 'listening' | 'sending' | 'error' | 'stopped';
+
+/**
+ * Practice-time tracker state. It changes about once a second while playing and otherwise only
+ * on status changes; the fast input level is not part of it (read useAudioInputLevel() where it
+ * is displayed).
+ */
 interface SessionContextType {
-  status: 'initializing' | 'listening' | 'sending' | 'error' | 'stopped';
-  volumeDb: number;
+  status: SessionStatus;
+  /** Practice time counted in the current session (published in whole-second steps). */
   totalTimeMs: number;
+  /**
+   * Practice time of today's sessions (saved or waiting to be saved), excluding the current one.
+   * The server's total plus local sessions it does not list yet, each counted once; reloaded from
+   * the server whenever the outbox settles a session and when the API is reachable again.
+   */
   dailyTotalTimeMs: number;
   mediaStream: MediaStream | null;
   sessionId: string;
+  /** How playing is detected: YAMNet on the microphone, or a level gate on the DI signal. */
+  sourceKind: InputSourceKind;
+  /** Guitar detected within the last couple of seconds. */
+  isPlaying: boolean;
+  /** Audio input error, if the tracker can't listen. */
+  error: string | null;
   startSession: () => void;
   stopSession: () => void;
   formatTime: (ms: number) => string;
 }
 
+interface YamnetResponse {
+  is_guitar: boolean;
+  confidence: number;
+}
+
+const TICK_MS = 100;
+const DAY_CHECK_MS = 60_000;
+/**
+ * Unsent sessions (and a daily total that could not be loaded) are retried this often, and on
+ * start, on 'online' and after each session.
+ */
+const RETRY_INTERVAL_MS = 60_000;
+/** The running session is persisted this often, so a crash or forced quit loses at most this. */
+export const CHECKPOINT_INTERVAL_MS = 5_000;
+const MAX_YAMNET_IN_FLIGHT = 2;
+const ERROR_LOG_INTERVAL_MS = 30_000;
+const SESSIONS_URL = `${API_BASE_URL}/practice-sessions`;
+
+function isTauri(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
 const SessionContext = createContext<SessionContextType | undefined>(undefined);
 
+/**
+ * Practice-time tracker. Listens to the shared audio input continuously and counts the time you
+ * play guitar:
+ * - microphone: ~0.5 s windows above -50 dBFS are classified by YAMNet (Tauri command
+ *   `stream_audio_chunk`, 44.1 kHz float32);
+ * - interface (DI): windows above the noise gate count as playing (no classifier needed).
+ * Pauses up to 15 s count; 15 s without detected playing ends the session and saves it.
+ *
+ * Saving is durable (PracticeSessionOutbox): finished sessions are queued in localStorage until
+ * the API confirms them, the running session is checkpointed every few seconds and flushed on
+ * pagehide / beforeunload / unmount, and a session left behind by a crash is saved on the next
+ * start.
+ *
+ * While enabled the tracker holds the shared input open; stopping it releases the input, which
+ * then closes unless a song take, meter or calibration still uses it (and closes after those).
+ */
 export const SessionProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [status, setStatus] = useState<
-    'initializing' | 'listening' | 'sending' | 'error' | 'stopped'
-  >('initializing');
-  const [volumeDb, setVolumeDb] = useState(-100);
+  const {
+    status: inputStatus,
+    error: inputError,
+    sampleRate,
+    subscribe,
+    start: startInput,
+    acquire: acquireInput,
+    stopIfUnused: stopInputIfUnused,
+    mediaStream,
+    settings,
+  } = useAudioInputControls();
+  const sourceKind = settings.sourceKind;
+
+  const [outbox] = useState(() => new PracticeSessionOutbox({ url: SESSIONS_URL }));
+  const [trackerEnabled, setTrackerEnabled] = useState(true);
+  const [activity, setActivity] = useState<'listening' | 'sending'>('listening');
   const [totalTimeMs, setTotalTimeMs] = useState(0);
   const [dailyTotalTimeMs, setDailyTotalTimeMs] = useState(0);
-  const [sessionId, setSessionId] = useState(() => Math.random().toString(36).substring(7));
+  const [sessionId, setSessionId] = useState(createSessionId);
+  const [isPlaying, setIsPlaying] = useState(false);
 
-  const audioContextRef = useRef<AudioContext | null>(null);
-  const processorRef = useRef<AudioWorkletNode | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const lastUpdateRef = useRef(0);
-  const audioAccumulatorRef = useRef<number[]>([]);
+  const trackerEnabledRef = useRef(true);
+  const sessionIdRef = useRef(sessionId);
+  const totalRef = useRef(0);
+  const lastTickRef = useRef(Date.now());
+  /** Last time playing was detected or the session (re)started: drives the silence timeout. */
+  const lastActiveAudioRef = useRef(Date.now());
+  /** Last time guitar playing was detected (YAMNet positive or DI signal above the gate). */
+  const lastPlayingRef = useRef(0);
+  const lastCheckpointRef = useRef(0);
+  const inFlightRef = useRef(0);
+  const lastErrorLogRef = useRef(0);
+  const dayKeyRef = useRef(localDayKey());
+  /** Last `/today` answer. */
+  const serverDailyRef = useRef<ServerDailyTotal | null>(null);
+  /** Sessions the API confirmed during this run (may be newer than serverDailyRef). */
+  const confirmedRef = useRef(new Map<string, LocalPracticeSession>());
+  /** The last `/today` request failed: retried with the outbox. */
+  const dailyStaleRef = useRef(true);
+  const dailyFetchRef = useRef<{ running: boolean; again: boolean }>({
+    running: false,
+    again: false,
+  });
 
-  const lastGuitarConfTimeRef = useRef(0);
-  const lastActiveAudioTimeRef = useRef(Date.now());
-  const isSessionActiveRef = useRef(true);
+  /** Recomputes today's total from the last server answer and the sessions known locally. */
+  const recomputeDailyTotal = useCallback(() => {
+    const day = localDayKey();
+    for (const [id, confirmed] of confirmedRef.current) {
+      if (localDayKey(new Date(confirmed.endedAt)) !== day) {
+        confirmedRef.current.delete(id);
+      }
+    }
+    setDailyTotalTimeMs(
+      computeDailyTotalSeconds(
+        serverDailyRef.current,
+        outbox.pending(),
+        confirmedRef.current.values(),
+        day
+      ) * 1000
+    );
+  }, [outbox]);
 
-  const THRESHOLD_DB = -50;
-  const GUITAR_CONFIDENCE_THRESHOLD = 0.5;
-  const SILENCE_TIMEOUT_MS = 15000; // 15 seconds to allow for pauses in music
-  const GUITAR_COOLDOWN_MS = 15000; // Count pauses as practice time
-
-  useEffect(() => {
-    fetch('http://localhost:3000/api/practice-sessions/today')
-      .then((res) => res.json())
-      .then((data) => {
-        if (data && typeof data.totalSeconds === 'number') {
-          setDailyTotalTimeMs(data.totalSeconds * 1000);
+  /** Reloads today's total from the server; overlapping calls are coalesced into one more run. */
+  const fetchDailyTotal = useCallback(async (): Promise<void> => {
+    const state = dailyFetchRef.current;
+    if (state.running) {
+      state.again = true;
+      return;
+    }
+    state.running = true;
+    try {
+      do {
+        state.again = false;
+        const day = localDayKey();
+        try {
+          const res = await fetch(
+            `${SESSIONS_URL}/today?tzOffsetMinutes=${new Date().getTimezoneOffset()}&includeSessionIds=true`
+          );
+          const parsed = res.ok ? parseServerDailyTotal(await res.json(), day) : null;
+          if (parsed) {
+            serverDailyRef.current = parsed;
+            dailyStaleRef.current = false;
+          } else {
+            dailyStaleRef.current = true;
+          }
+        } catch (err) {
+          dailyStaleRef.current = true;
+          console.warn('Failed to fetch daily practice total:', err);
         }
-      })
-      .catch((err) => console.error('Failed to fetch daily total:', err));
+        recomputeDailyTotal();
+      } while (state.again);
+    } finally {
+      state.running = false;
+    }
+  }, [recomputeDailyTotal]);
 
-    void startListening();
-
-    const timerInterval = setInterval(() => {
-      if (!isSessionActiveRef.current || status === 'stopped') return;
-
-      const now = Date.now();
-
-      if (now - lastActiveAudioTimeRef.current > SILENCE_TIMEOUT_MS) {
-        if (totalTimeMs > 0) {
-          void completeAndResetSession();
-        }
+  /** Persists the running session so a quit / reload / crash can't lose it. */
+  const checkpointSession = useCallback(
+    (now: number) => {
+      lastCheckpointRef.current = now;
+      if (totalRef.current <= 0) {
         return;
       }
+      outbox.saveCheckpoint({
+        sessionId: sessionIdRef.current,
+        durationMs: finalSessionDurationMs(totalRef.current, now, lastPlayingRef.current),
+        updatedAt: now,
+      });
+    },
+    [outbox]
+  );
 
-      if (now - lastGuitarConfTimeRef.current < GUITAR_COOLDOWN_MS) {
-        setTotalTimeMs((prev) => prev + 100);
+  /**
+   * Ends the current session: queues it for saving (persisted first, so a failed POST or a quit
+   * can't lose it) and starts a new one. `exiting`: the page is going away, send with keepalive.
+   */
+  const completeAndResetSession = useCallback(
+    (exiting = false) => {
+      const now = Date.now();
+      const endedSessionId = sessionIdRef.current;
+      const durationMs = finalSessionDurationMs(totalRef.current, now, lastPlayingRef.current);
+      const durationSeconds = Math.round(durationMs / 1000);
+
+      const nextId = createSessionId();
+      sessionIdRef.current = nextId;
+      setSessionId(nextId);
+      totalRef.current = 0;
+      setTotalTimeMs(0);
+      lastPlayingRef.current = 0;
+      lastCheckpointRef.current = now;
+      setIsPlaying(false);
+
+      if (durationSeconds > 0) {
+        outbox.enqueue({
+          sessionId: endedSessionId,
+          durationSeconds,
+          endedAt: new Date(now).toISOString(),
+        });
       }
-    }, 100);
+      // The queued session joins today's total right away (once, also after the server has it).
+      recomputeDailyTotal();
+      outbox.clearCheckpoint();
+      if (exiting) {
+        outbox.flushOnExit();
+      } else {
+        void outbox.flush();
+      }
+    },
+    [outbox, recomputeDailyTotal]
+  );
 
+  /** pagehide / beforeunload / unmount: save the running session and send the queue. */
+  const flushForExit = useCallback(() => {
+    if (trackerEnabledRef.current && totalRef.current > 0) {
+      completeAndResetSession(true);
+    } else {
+      outbox.flushOnExit();
+    }
+  }, [completeAndResetSession, outbox]);
+
+  // Reconcile today's total with the server whenever the outbox settles a session (confirmed,
+  // rejected or dropped) and when the API answers again after being unreachable.
+  useEffect(
+    () =>
+      outbox.subscribe((event) => {
+        if (event.type === 'saved') {
+          confirmedRef.current.set(event.session.sessionId, event.session);
+        }
+        recomputeDailyTotal();
+        void fetchDailyTotal();
+      }),
+    [outbox, recomputeDailyTotal, fetchDailyTotal]
+  );
+
+  // Startup: save the session a previous run left behind, send anything unsent, then load today's
+  // total (after the flush, so fewer sessions are still waiting; each is counted once either way).
+  useEffect(() => {
+    outbox.recoverCheckpoint();
+    recomputeDailyTotal();
+    let active = true;
+    void outbox.flush().finally(() => {
+      if (active) {
+        void fetchDailyTotal();
+      }
+    });
     return () => {
-      clearInterval(timerInterval);
-      cleanupAudio();
+      active = false;
     };
-  }, [totalTimeMs]);
+  }, [outbox, fetchDailyTotal, recomputeDailyTotal]);
 
-  const startListening = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaStreamRef.current = stream;
-      lastActiveAudioTimeRef.current = Date.now();
+  // Page lifecycle: checkpoint when hidden, finish + send on exit, retry when back online.
+  useEffect(() => {
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'hidden') {
+        checkpointSession(Date.now());
+      }
+    };
+    const onPageHide = (event: Event): void => {
+      if ((event as PageTransitionEvent).persisted) {
+        // Kept in the back/forward cache: the page may come back, only checkpoint.
+        checkpointSession(Date.now());
+        return;
+      }
+      flushForExit();
+    };
+    const onOnline = (): void => {
+      void outbox.flush();
+      void fetchDailyTotal();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', flushForExit);
+    window.addEventListener('online', onOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', flushForExit);
+      window.removeEventListener('online', onOnline);
+      // Provider going away (window teardown, HMR): don't drop the running session.
+      flushForExit();
+    };
+  }, [checkpointSession, fetchDailyTotal, flushForExit, outbox]);
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
-      audioContextRef.current = audioContext;
+  // The tracker holds the shared input open while enabled (and opens it when it is idle).
+  useEffect(() => {
+    if (!trackerEnabled) {
+      return undefined;
+    }
+    return acquireInput();
+  }, [trackerEnabled, acquireInput]);
 
-      // Load AudioWorklet
-      const blob = new Blob([AUDIO_WORKLET_CODE], { type: 'application/javascript' });
-      const workletUrl = URL.createObjectURL(blob);
-      await audioContext.audioWorklet.addModule(workletUrl);
-      URL.revokeObjectURL(workletUrl);
+  useEffect(() => {
+    if (trackerEnabled && inputStatus === 'idle') {
+      void startInput();
+    }
+  }, [trackerEnabled, inputStatus, startInput]);
 
-      const source = audioContext.createMediaStreamSource(stream);
-      const processor = new AudioWorkletNode(audioContext, 'audio-processor');
-      processorRef.current = processor;
+  // Stopping the tracker closes the input now unless a take / meter still uses it. This runs after
+  // the commit's cleanups, i.e. after the tracker's hold and block listener were released.
+  useEffect(() => {
+    if (!trackerEnabled) {
+      stopInputIfUnused();
+    }
+  }, [trackerEnabled, stopInputIfUnused]);
 
-      processor.port.onmessage = (e) => {
-        if (!isSessionActiveRef.current) return;
+  // Clock: counts practice time from real elapsed time; one interval for the provider's lifetime.
+  useEffect(() => {
+    lastTickRef.current = Date.now();
+    let lastDayCheck = Date.now();
+    let lastRetry = Date.now();
+    let publishedSecond = Math.floor(totalRef.current / 1000);
+    const timer = setInterval(() => {
+      const now = Date.now();
+      const lastTick = lastTickRef.current;
+      lastTickRef.current = now;
 
-        const inputData = e.data as Float32Array;
-        const buffer = Array.from(inputData);
-
-        // 1. Update UI (Visual Feedback) - Responsive
-        // Calculate RMS and dB for just this chunk
-        let sum = 0;
-        for (let i = 0; i < inputData.length; i++) {
-          sum += inputData[i] * inputData[i];
+      if (now - lastDayCheck >= DAY_CHECK_MS) {
+        lastDayCheck = now;
+        const day = localDayKey();
+        if (day !== dayKeyRef.current) {
+          dayKeyRef.current = day;
+          recomputeDailyTotal();
+          void fetchDailyTotal();
         }
-        const rms = Math.sqrt(sum / inputData.length);
-        const db = 20 * Math.log10(rms);
-
-        const now = Date.now();
-        if (now - lastUpdateRef.current > 100) {
-          setVolumeDb(Math.max(-100, Math.round(db)));
-          lastUpdateRef.current = now;
+      }
+      if (now - lastRetry >= RETRY_INTERVAL_MS) {
+        lastRetry = now;
+        if (outbox.pending().length > 0) {
+          void outbox.flush();
         }
+        if (dailyStaleRef.current) {
+          void fetchDailyTotal();
+        }
+      }
 
-        // 2. Accumulate Audio for ML Analysis
-        // We want ~0.5s of audio for better classification (22050 samples at 44.1kHz)
-        if (!audioAccumulatorRef.current) audioAccumulatorRef.current = [];
-        audioAccumulatorRef.current.push(...buffer);
+      if (!trackerEnabledRef.current) {
+        return;
+      }
+      setIsPlaying(
+        lastPlayingRef.current > 0 && now - lastPlayingRef.current < PLAYING_INDICATOR_MS
+      );
+      if (shouldEndSession(now, lastActiveAudioRef.current, totalRef.current)) {
+        completeAndResetSession();
+        publishedSecond = 0;
+        return;
+      }
+      const added = countPracticeMs(lastTick, now, lastPlayingRef.current);
+      if (added > 0) {
+        totalRef.current += added;
+        // Displays show whole seconds: publish once per second, not on every 100 ms tick.
+        const second = Math.floor(totalRef.current / 1000);
+        if (second !== publishedSecond) {
+          publishedSecond = second;
+          setTotalTimeMs(totalRef.current);
+        }
+      } else if (totalRef.current === 0) {
+        publishedSecond = 0;
+      }
+      if (totalRef.current > 0 && now - lastCheckpointRef.current >= CHECKPOINT_INTERVAL_MS) {
+        checkpointSession(now);
+      }
+    }, TICK_MS);
+    return () => clearInterval(timer);
+  }, [checkpointSession, completeAndResetSession, fetchDailyTotal, outbox, recomputeDailyTotal]);
 
-        const TARGET_SAMPLES = 22050; // ~0.5 seconds at 44.1kHz
+  // Audio analysis: ~0.5 s windows of the processed input.
+  useEffect(() => {
+    if (!trackerEnabled || !sampleRate) {
+      return;
+    }
+    const inTauri = isTauri();
 
-        if (audioAccumulatorRef.current.length >= TARGET_SAMPLES) {
-          const accumulatedBuffer = audioAccumulatorRef.current;
-          audioAccumulatorRef.current = []; // Clear immediately to start next chunk
+    const logError = (message: string, err: unknown): void => {
+      const now = Date.now();
+      if (now - lastErrorLogRef.current >= ERROR_LOG_INTERVAL_MS) {
+        lastErrorLogRef.current = now;
+        console.error(message, err);
+      }
+    };
 
-          if (db > THRESHOLD_DB) {
-            lastActiveAudioTimeRef.current = now;
-            setStatus('sending');
+    const classify = (chunk: Float32Array): void => {
+      if (!inTauri || inFlightRef.current >= MAX_YAMNET_IN_FLIGHT) {
+        return;
+      }
+      inFlightRef.current++;
+      invoke<YamnetResponse>('stream_audio_chunk', {
+        buffer: Array.from(chunk),
+        sessionId: sessionIdRef.current,
+      })
+        .then((res) => {
+          if (res?.is_guitar && res.confidence > GUITAR_CONFIDENCE_THRESHOLD) {
+            // Only guitar keeps the session alive: a fan, TV or conversation must not hold it
+            // open (and keep its time unsaved) indefinitely.
+            const now = Date.now();
+            lastPlayingRef.current = now;
+            lastActiveAudioRef.current = now;
+          }
+        })
+        .catch((err: unknown) => logError('Guitar detection (stream_audio_chunk) failed:', err))
+        .finally(() => {
+          inFlightRef.current--;
+        });
+    };
 
-            // Check environment
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            if (typeof window !== 'undefined' && (window as any).__TAURI_INTERNALS__) {
-              invoke('stream_audio_chunk', { buffer: accumulatedBuffer, sessionId })
-                .then((response: unknown) => {
-                  console.log(response);
-                  const res = response as { is_guitar: boolean; confidence: number };
-                  if (res && res.is_guitar && res.confidence > GUITAR_CONFIDENCE_THRESHOLD) {
-                    lastGuitarConfTimeRef.current = Date.now();
-                  }
-                })
-                .catch((err) => console.error('Failed to invoke stream_audio_chunk:', err));
-            } else {
-              // Browser mode - just log once or suppress
-              // console.warn('Tauri invoke not available');
-            }
+    let handleBlock: (block: Float32Array) => void;
+    if (sourceKind === 'microphone') {
+      // YAMNet service expects 44.1 kHz float32.
+      const resampler = new LinearResampler(sampleRate, YAMNET_SAMPLE_RATE);
+      const accumulator = new WindowAccumulator(YAMNET_WINDOW_SAMPLES);
+      handleBlock = (block) => {
+        for (const chunk of accumulator.push(resampler.process(block))) {
+          const { sumSquares } = measureBlock(chunk);
+          const db = meanSquareToDb(sumSquares / chunk.length);
+          if (db > MIC_ACTIVITY_THRESHOLD_DB) {
+            setActivity('sending');
+            classify(chunk);
           } else {
-            setStatus('listening');
+            setActivity('listening');
           }
         }
       };
-
-      source.connect(processor);
-      processor.connect(audioContext.destination);
-
-      setStatus('listening');
-      isSessionActiveRef.current = true;
-    } catch (err) {
-      console.error('Error accessing microphone:', err);
-      setStatus('error');
-    }
-  };
-
-  const completeAndResetSession = async () => {
-    // Save current session
-    const currentSessionId = sessionId;
-
-    // Check if we timed out (no guitar for > 15s)
-    // If so, we rollback the 15s "grace period" we added while waiting
-    const timeSinceLastGuitar = Date.now() - lastGuitarConfTimeRef.current;
-    let currentDuration = totalTimeMs;
-
-    if (timeSinceLastGuitar >= GUITAR_COOLDOWN_MS) {
-      currentDuration = Math.max(0, totalTimeMs - GUITAR_COOLDOWN_MS);
+    } else {
+      const accumulator = new WindowAccumulator(Math.round(sampleRate * ANALYSIS_WINDOW_SEC));
+      handleBlock = (block) => {
+        for (const chunk of accumulator.push(block)) {
+          const { sumSquares } = measureBlock(chunk);
+          const db = meanSquareToDb(sumSquares / chunk.length);
+          if (db > INTERFACE_GATE_DB) {
+            const now = Date.now();
+            lastActiveAudioRef.current = now;
+            lastPlayingRef.current = now;
+          }
+        }
+      };
+      setActivity('listening');
     }
 
-    // Reset state for NEXT session
-    const newSessionId = Math.random().toString(36).substring(7);
-    setSessionId(newSessionId);
+    const unsubscribe = subscribe((block) => handleBlock(block));
+    return () => {
+      unsubscribe();
+      setActivity('listening');
+    };
+  }, [trackerEnabled, sampleRate, sourceKind, subscribe]);
+
+  const startSession = useCallback(() => {
+    if (trackerEnabledRef.current) {
+      return;
+    }
+    const nextId = createSessionId();
+    sessionIdRef.current = nextId;
+    setSessionId(nextId);
+    totalRef.current = 0;
     setTotalTimeMs(0);
-    // Optimistically update daily total to prevent visual drop
-    setDailyTotalTimeMs((prev) => prev + currentDuration);
+    lastPlayingRef.current = 0;
+    lastActiveAudioRef.current = Date.now();
+    lastTickRef.current = Date.now();
+    trackerEnabledRef.current = true;
+    setTrackerEnabled(true);
+    void startInput();
+  }, [startInput]);
 
-    lastGuitarConfTimeRef.current = 0;
-    // We keep isSessionActiveRef = true so we keep listening
-    setStatus('listening');
-
-    // Sync to NestJS in background
-    fetch('http://localhost:3000/api/practice-sessions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        sessionId: currentSessionId,
-        durationSeconds: Math.round(currentDuration / 1000),
-        endedAt: new Date().toISOString(),
-      }),
-    }).catch((err) => {
-      console.error('Failed to save session:', err);
-      // Optional: Rollback daily total if save fails?
-      // For now, we trust it or let it sync on next reload.
-    });
-  };
-
-  const handleManualStop = async () => {
-    if (!isSessionActiveRef.current) return;
-
-    // Save what we have
-    if (totalTimeMs > 0) {
-      await completeAndResetSession();
+  const stopSession = useCallback(() => {
+    if (!trackerEnabledRef.current) {
+      return;
     }
-
-    // Fully stop
-    isSessionActiveRef.current = false;
-    setStatus('stopped');
-    cleanupAudio();
-  };
-
-  const startSession = () => {
-    if (isSessionActiveRef.current) return;
-    // Generate new session ID
-    setSessionId(Math.random().toString(36).substring(7));
-    setTotalTimeMs(0);
-    lastGuitarConfTimeRef.current = 0;
-    isSessionActiveRef.current = true;
-    void startListening();
-  };
-
-  const cleanupAudio = () => {
-    if (processorRef.current) {
-      processorRef.current.disconnect();
-      processorRef.current.port.onmessage = null; // Clean up listener
-      processorRef.current = null;
+    if (totalRef.current > 0) {
+      completeAndResetSession();
     }
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
-      mediaStreamRef.current = null;
-    }
-    if (audioContextRef.current) {
-      audioContextRef.current.close().catch(console.error);
-      audioContextRef.current = null;
-    }
-  };
+    trackerEnabledRef.current = false;
+    setTrackerEnabled(false);
+    setIsPlaying(false);
+    // The input is released (and closed when unused) by the effects above.
+  }, [completeAndResetSession]);
 
-  const formatTime = (ms: number) => {
-    const seconds = Math.floor(ms / 1000);
-    const m = Math.floor(seconds / 60);
-    const s = seconds % 60;
-    return `${m}:${s.toString().padStart(2, '0')}`;
-  };
+  let status: SessionStatus;
+  if (!trackerEnabled) {
+    status = 'stopped';
+  } else if (inputStatus === 'error') {
+    status = 'error';
+  } else if (inputStatus !== 'running') {
+    status = 'initializing';
+  } else {
+    status = activity;
+  }
 
-  return (
-    <SessionContext.Provider
-      value={{
-        status,
-        volumeDb,
-        totalTimeMs,
-        sessionId,
-        dailyTotalTimeMs,
-        mediaStream: mediaStreamRef.current,
-        startSession,
-        stopSession: () => void handleManualStop(),
-        formatTime,
-      }}
-    >
-      {children}
-    </SessionContext.Provider>
+  const value = useMemo<SessionContextType>(
+    () => ({
+      status,
+      totalTimeMs,
+      dailyTotalTimeMs,
+      mediaStream,
+      sessionId,
+      sourceKind,
+      isPlaying,
+      error: inputStatus === 'error' ? inputError : null,
+      startSession,
+      stopSession,
+      formatTime: formatDuration,
+    }),
+    [
+      status,
+      totalTimeMs,
+      dailyTotalTimeMs,
+      mediaStream,
+      sessionId,
+      sourceKind,
+      isPlaying,
+      inputStatus,
+      inputError,
+      startSession,
+      stopSession,
+    ]
   );
+
+  return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 };
 
-export const useSession = () => {
+export const useSession = (): SessionContextType => {
   const context = useContext(SessionContext);
   if (context === undefined) {
     throw new Error('useSession must be used within a SessionProvider');
