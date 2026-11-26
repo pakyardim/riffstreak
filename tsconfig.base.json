@@ -16,7 +16,8 @@
     "baseUrl": ".",
     "paths": {
       "@riffstreak/db-main": ["libs/db-main/src/index.ts"],
-      "@riffstreak/ui-shared": ["libs/ui-shared/src/index.ts"]
+      "@riffstreak/ui-shared": ["libs/ui-shared/src/index.ts"],
+      "@riffstreak/practice-engine": ["libs/practice-engine/src/index.ts"]
     }
   },
   "exclude": ["node_modules", "tmp"]
