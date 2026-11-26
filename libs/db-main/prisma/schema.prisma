@@ -1,27 +1,76 @@
 generator client {
-    provider        = "prisma-client-js"
-    previewFeatures = ["postgresqlExtensions"]
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
 }
 
 datasource db {
-    provider   = "postgresql"
-    extensions = [postgis]
+  provider   = "postgresql"
+  extensions = [postgis]
 }
 
 model User {
-    id        String    @id @default(cuid())
-    email     String    @unique
-    name      String?
-    sessions  PracticeSession[]
-    createdAt DateTime  @default(now())
+  id        String            @id @default(cuid())
+  email     String            @unique
+  name      String?
+  sessions  PracticeSession[]
+  createdAt DateTime          @default(now())
 }
 
 model PracticeSession {
-    id              String   @id @default(cuid())
-    sessionId       String   @unique
-    durationSeconds Int
-    endedAt         DateTime
-    createdAt       DateTime @default(now())
+  id              String   @id @default(cuid())
+  sessionId       String   @unique
+  durationSeconds Int
+  endedAt         DateTime
+  createdAt       DateTime @default(now())
 
-    users User[]
+  users User[]
+}
+
+/// A song file (MIDI / Guitar Pro / MusicXML) the user imported for practice.
+model Song {
+  id        String   @id @default(cuid())
+  title     String
+  artist    String?
+  /// "midi" | "guitar-pro" | "musicxml" (validated by api-hub).
+  format    String
+  fileName  String
+  /// sha256 of fileData (hex). Re-uploading the same bytes returns the existing song.
+  fileHash  String   @unique
+  fileSize  Int
+  fileData  Bytes
+  /// SongSummary (libs/practice-engine) computed by the client at import time.
+  summary   Json
+  /// Per-song practice preferences (SongPracticeSettings on the client).
+  settings  Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  attempts SongAttempt[]
+
+  @@index([createdAt])
+}
+
+/// One finished practice run of a song, with its full SessionReport.
+model SongAttempt {
+  id                String   @id @default(cuid())
+  songId            String
+  song              Song     @relation(fields: [songId], references: [id], onDelete: Cascade)
+  /// "realtime" | "free" (validated by api-hub).
+  mode              String
+  trackIndex        Int
+  speed             Float
+  /// Inclusive score bar index range practiced, both null = whole song.
+  barStart          Int?
+  barEnd            Int?
+  durationMs        Int
+  accuracyPct       Float
+  pitchAccuracyPct  Float
+  timingAccuracyPct Float
+  totalNotes        Int
+  /// SessionReport (libs/practice-engine).
+  report            Json
+  createdAt         DateTime @default(now())
+
+  @@index([songId, createdAt])
+  @@index([createdAt])
 }
