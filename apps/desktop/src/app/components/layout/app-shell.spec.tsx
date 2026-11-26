@@ -108,13 +108,36 @@ describe('AppShell', () => {
     unmount();
   });
 
-  it('keeps Library selected on the song route', async () => {
+  it('shows an open song as a tab under Library and selects it', async () => {
     const { container, unmount } = await mountApp(
-      { name: 'song', songId: 'abc' },
+      { name: 'song', songId: 'abc', title: 'Plug In Baby' },
       <div>player</div>
     );
-    expect(activeRows(container)).toEqual(['Library']);
+    expect(activeRows(container)).toEqual(['Plug In Baby']);
     expect(container.querySelector('main')?.textContent).toContain('player');
+    unmount();
+  });
+
+  it('keeps song tabs while switching pages, ⌘3 opens one and closing returns to Library', async () => {
+    const { container, unmount } = await mountApp(
+      { name: 'song', songId: 'abc', title: 'Plug In Baby' },
+      <div>page</div>
+    );
+    act(() => navButton(container, 'Today').click());
+    expect(activeRows(container)).toEqual(['Today']);
+    expect(container.textContent).toContain('Plug In Baby');
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '3', metaKey: true }));
+    });
+    expect(activeRows(container)).toEqual(['Plug In Baby']);
+
+    const close = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close Plug In Baby"]'
+    );
+    act(() => close?.click());
+    expect(activeRows(container)).toEqual(['Library']);
+    expect(container.textContent).not.toContain('Plug In Baby');
     unmount();
   });
 

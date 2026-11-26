@@ -22,6 +22,12 @@ export interface AlphaTabPlaybackConfig {
   metronomeVolume?: number;
 }
 
+/**
+ * Mix gain of the metronome / count-in click. Above 1 so the click cuts through the full
+ * backing mix (alphaTab does not clamp it; the click is a short percussion hit).
+ */
+export const DEFAULT_METRONOME_VOLUME = 1.8;
+
 /** Apply a track mix to alphaTab's synth. */
 export function applyBacking(
   api: AlphaTabApi,
@@ -69,7 +75,7 @@ export function useAlphaTabPlayback(cfg: AlphaTabPlaybackConfig): void {
     speed,
     range,
     looping,
-    metronomeVolume = 1,
+    metronomeVolume = DEFAULT_METRONOME_VOLUME,
   } = cfg;
 
   useEffect(() => {

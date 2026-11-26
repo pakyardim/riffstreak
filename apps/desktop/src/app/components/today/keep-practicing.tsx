@@ -91,7 +91,7 @@ export const KeepPracticing: React.FC<{ songs: Resource<SongListItemDto[]> }> = 
             <SongRow
               key={song.id}
               song={song}
-              onOpen={() => navigate({ name: 'song', songId: song.id })}
+              onOpen={() => navigate({ name: 'song', songId: song.id, title: song.title })}
             />
           ))}
         </ul>

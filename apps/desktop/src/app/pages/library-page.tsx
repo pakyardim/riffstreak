@@ -54,7 +54,7 @@ function songCountLabel(total: number, shown: number, filtering: boolean): strin
 }
 
 export const LibraryPage: React.FC = () => {
-  const { navigate } = useNavigation();
+  const { navigate, closeSong } = useNavigation();
   const [list, setList] = useState<ListState>({ status: 'loading' });
   const [reloadKey, setReloadKey] = useState(0);
   const [upload, setUpload] = useState<UploadState>({ status: 'idle' });
@@ -194,7 +194,7 @@ export const LibraryPage: React.FC = () => {
           return;
         }
         setUpload({ status: 'idle' });
-        navigate({ name: 'song', songId: song.id });
+        navigate({ name: 'song', songId: song.id, title: song.title });
       } catch (e) {
         if (mounted.current) {
           setUpload({
@@ -223,14 +223,18 @@ export const LibraryPage: React.FC = () => {
     }
   };
 
-  const deleteSong = useCallback(async (id: string) => {
-    await songsApi.remove(id);
-    setList((prev) =>
-      prev.status === 'ready'
-        ? { status: 'ready', songs: prev.songs.filter((s) => s.id !== id) }
-        : prev
-    );
-  }, []);
+  const deleteSong = useCallback(
+    async (id: string) => {
+      await songsApi.remove(id);
+      closeSong(id);
+      setList((prev) =>
+        prev.status === 'ready'
+          ? { status: 'ready', songs: prev.songs.filter((s) => s.id !== id) }
+          : prev
+      );
+    },
+    [closeSong]
+  );
 
   const confirmDelete = async (): Promise<void> => {
     const song = pendingDelete.song;
@@ -375,7 +379,7 @@ export const LibraryPage: React.FC = () => {
           <li key={song.id} className="min-w-0">
             <SongTile
               song={song}
-              onOpen={() => navigate({ name: 'song', songId: song.id })}
+              onOpen={() => navigate({ name: 'song', songId: song.id, title: song.title })}
               onRequestDelete={() => setPendingDelete({ song, deleting: false, error: null })}
             />
           </li>

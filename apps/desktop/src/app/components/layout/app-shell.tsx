@@ -9,14 +9,24 @@ import React, {
   useState,
 } from 'react';
 import { cn, IconButton } from '@riffstreak/ui-shared';
-import { Cable, CalendarDays, Guitar, ListMusic, Mic, PanelLeft, Settings } from 'lucide-react';
+import {
+  Cable,
+  CalendarDays,
+  Guitar,
+  ListMusic,
+  Mic,
+  Music2,
+  PanelLeft,
+  Settings,
+  X,
+} from 'lucide-react';
 import {
   type AudioInputControls,
   useAudioInputControls,
   useAudioInputLevel,
 } from '../../audio/audio-input-context';
 import { useSession } from '../../contexts/session-context';
-import { type AppRoute, useNavigation } from '../../navigation';
+import { type AppRoute, type OpenSong, useNavigation } from '../../navigation';
 import { NavItem } from '../nav-item';
 import type { AudioInputStatus } from '../../audio/audio-types';
 
@@ -171,12 +181,66 @@ const SectionLabel: React.FC<{ id: string; children: ReactNode }> = ({ id, child
   </h2>
 );
 
+/** An open song under Library: a source-list row with a close button (like a Finder tab). */
+const SongTabRow: React.FC<{
+  song: OpenSong;
+  active: boolean;
+  shortcut?: string;
+  onOpen: () => void;
+  onClose: () => void;
+}> = ({ song, active, shortcut, onOpen, onClose }) => (
+  <div
+    className={cn(
+      'group relative flex h-7 items-center rounded-control transition-colors duration-150 ease-mac',
+      active ? 'bg-accent-soft' : 'hover:bg-fill-secondary'
+    )}
+  >
+    <button
+      type="button"
+      onClick={onOpen}
+      onAuxClick={(e) => {
+        // Middle click closes, like a browser tab.
+        if (e.button === 1) {
+          e.preventDefault();
+          onClose();
+        }
+      }}
+      aria-current={active ? 'page' : undefined}
+      title={shortcut ? `${song.title} (${shortcut})` : song.title}
+      className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-control pr-7 pl-7 text-left text-body text-label"
+    >
+      <Music2
+        aria-hidden
+        className={cn(
+          'size-3.5 shrink-0 stroke-[1.75]',
+          active ? 'text-accent-text' : 'text-tertiary'
+        )}
+      />
+      <span className={cn('truncate', active && 'font-medium')}>{song.title}</span>
+    </button>
+    <button
+      type="button"
+      onClick={onClose}
+      aria-label={`Close ${song.title}`}
+      title={`Close ${song.title}`}
+      className={cn(
+        'absolute right-1 grid size-5 place-items-center rounded-[4px] text-secondary transition-opacity duration-150 hover:bg-fill hover:text-label focus-visible:opacity-100',
+        active ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+      )}
+    >
+      <X aria-hidden className="size-3 stroke-[2]" />
+    </button>
+  </div>
+);
+
 const Sidebar: React.FC<{
   route: AppRoute;
   navigate: (route: AppRoute) => void;
+  openSongs: OpenSong[];
+  closeSong: (songId: string) => void;
   collapsed: boolean;
   vibrancy: boolean;
-}> = ({ route, navigate, collapsed, vibrancy }) => (
+}> = ({ route, navigate, openSongs, closeSong, collapsed, vibrancy }) => (
   <aside
     id={SIDEBAR_ID}
     aria-label="Sidebar"
@@ -224,9 +288,24 @@ const Sidebar: React.FC<{
               icon={<ListMusic />}
               label="Library"
               shortcut="⌘2"
-              active={route.name === 'library' || route.name === 'song'}
+              active={route.name === 'library'}
               onClick={() => navigate({ name: 'library' })}
             />
+            {openSongs.length > 0 ? (
+              <ul aria-label="Open songs" className="mt-px space-y-px">
+                {openSongs.map((song, i) => (
+                  <li key={song.songId}>
+                    <SongTabRow
+                      song={song}
+                      active={route.name === 'song' && route.songId === song.songId}
+                      shortcut={i < 6 ? `⌘${i + 3}` : undefined}
+                      onOpen={() => navigate({ name: 'song', songId: song.songId })}
+                      onClose={() => closeSong(song.songId)}
+                    />
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </li>
         </ul>
 
@@ -262,10 +341,11 @@ const Sidebar: React.FC<{
  * source-list sidebar (native vibrancy in Tauri) and an opaque content column. Each page renders
  * its own <Toolbar> as the first child and then its own scroll container.
  *
- * Shortcuts: ⌘1 Today, ⌘2 Library, ⌘, Settings, ⌃⌘S show / hide the sidebar.
+ * Shortcuts: ⌘1 Today, ⌘2 Library, ⌘3… open songs, ⌘W close the song on screen, ⌘, Settings,
+ * ⌃⌘S show / hide the sidebar.
  */
 export const AppShell: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { route, navigate } = useNavigation();
+  const { route, navigate, openSongs, closeSong } = useNavigation();
   const [vibrancy] = useState(isTauri);
   const [collapsed, setCollapsed] = useState(loadCollapsed);
 
@@ -309,11 +389,21 @@ export const AppShell: React.FC<{ children: ReactNode }> = ({ children }) => {
       } else if (e.key === ',') {
         e.preventDefault();
         navigate({ name: 'settings' });
+      } else if (/^[3-8]$/.test(e.key)) {
+        // ⌘3.. open song tabs in sidebar order.
+        const song = openSongs[Number(e.key) - 3];
+        if (song) {
+          e.preventDefault();
+          navigate({ name: 'song', songId: song.songId });
+        }
+      } else if (e.key === 'w' && route.name === 'song') {
+        e.preventDefault();
+        closeSong(route.songId);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [navigate, toggleSidebar]);
+  }, [navigate, toggleSidebar, openSongs, closeSong, route]);
 
   const layout = useMemo(
     () => ({ sidebarCollapsed: collapsed, toggleSidebar }),
@@ -323,7 +413,14 @@ export const AppShell: React.FC<{ children: ReactNode }> = ({ children }) => {
   return (
     <ShellLayoutContext.Provider value={layout}>
       <div className="relative flex h-full w-full overflow-hidden text-label">
-        <Sidebar route={route} navigate={navigate} collapsed={collapsed} vibrancy={vibrancy} />
+        <Sidebar
+          route={route}
+          navigate={navigate}
+          openSongs={openSongs}
+          closeSong={closeSong}
+          collapsed={collapsed}
+          vibrancy={vibrancy}
+        />
 
         {/* Same spot in both states, right of the traffic lights (like Notes / Reminders). */}
         <IconButton

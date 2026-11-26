@@ -240,15 +240,19 @@ const PracticeToolbarImpl: React.FC<PracticeToolbarProps> = ({
             disabled={countInDisabled}
             onClick={() => onChange({ countIn: !settings.countIn })}
           />
-          <IconButton
+          <MacButton
             size="large"
-            label="Metronome"
-            tooltip={metronomeLabel}
             icon={<Timer />}
-            active={metronomeOn}
-            disabled={metronomeDisabled}
             onClick={() => onChange({ metronome: !settings.metronome })}
-          />
+            disabled={metronomeDisabled}
+            title={`${metronomeLabel} (M)`}
+            aria-label="Metronome"
+            aria-keyshortcuts="M"
+            aria-pressed={metronomeOn}
+            className={cn(metronomeOn && 'bg-accent-soft text-accent-text hover:bg-accent-soft')}
+          >
+            <span className="hidden @[880px]:inline">Metronome</span>
+          </MacButton>
         </div>
 
         <div className="flex min-w-0 flex-1 justify-center">

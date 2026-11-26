@@ -118,8 +118,12 @@ const StatePage: React.FC<{ back: React.ReactNode; title?: string; children: Rea
   </div>
 );
 
-export const SongPlayerPage: React.FC<{ songId: string }> = ({ songId }) => {
-  const { navigate } = useNavigation();
+export const SongPlayerPage: React.FC<{
+  songId: string;
+  /** The page is on screen. Open songs stay mounted while hidden (see app.tsx). */
+  active?: boolean;
+}> = ({ songId, active = true }) => {
+  const { navigate, setSongTitle } = useNavigation();
   const [load, setLoad] = useState<LoadState>({ status: 'loading' });
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -130,6 +134,7 @@ export const SongPlayerPage: React.FC<{ songId: string }> = ({ songId }) => {
       .then((data) => {
         if (!cancelled) {
           setLoad({ status: 'ready', data });
+          setSongTitle(songId, data.song.title);
         }
       })
       .catch((e: unknown) => {
@@ -153,7 +158,7 @@ export const SongPlayerPage: React.FC<{ songId: string }> = ({ songId }) => {
     return () => {
       cancelled = true;
     };
-  }, [songId, reloadKey]);
+  }, [songId, reloadKey, setSongTitle]);
 
   const back = (
     <IconButton
@@ -201,10 +206,14 @@ export const SongPlayerPage: React.FC<{ songId: string }> = ({ songId }) => {
     );
   }
 
-  return <SongPlayer key={load.data.song.id} data={load.data} back={back} />;
+  return <SongPlayer key={load.data.song.id} data={load.data} back={back} active={active} />;
 };
 
-const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode }> = ({ data, back }) => {
+const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: boolean }> = ({
+  data,
+  back,
+  active,
+}) => {
   const { song, score, summary, warnings } = data;
   const { navigate } = useNavigation();
   // Level-free controls: the meter reads the level itself, so this page does not re-render 10x/s.
@@ -442,6 +451,21 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode }> = ({ dat
     void startTake();
   }, [api, listening, startTake]);
 
+  // Leaving this song (another tab or page): stop the music. A running take is stopped and
+  // scored; its report waits here until the song is shown again.
+  useEffect(() => {
+    if (active) {
+      return;
+    }
+    if (listening && api) {
+      api.stop();
+      setListening(false);
+    }
+    if (isActive && sessionStatus !== 'finishing') {
+      stopTake();
+    }
+  }, [active, listening, api, isActive, sessionStatus, stopTake]);
+
   const restartSession = useCallback(() => {
     setBannerDismissed(false);
     restartTake();
@@ -449,6 +473,10 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode }> = ({ dat
 
   // Keyboard: Space = start/stop, R = restart (throw the take away), Esc = discard, L = loop.
   useEffect(() => {
+    if (!active) {
+      // Hidden song tab: its shortcuts must not act on the page on screen.
+      return undefined;
+    }
     const onKey = (e: KeyboardEvent): void => {
       if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target) || hasReport) {
         return;
@@ -474,6 +502,13 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode }> = ({ dat
         } else {
           startSession();
         }
+      } else if (e.key === 'm' || e.key === 'M') {
+        const s = settingsRef.current;
+        // Same rules as the toolbar button (locked during a free take / with "Metronome Only").
+        const locked = s.mode === 'free' ? isActive : s.backing === 'none';
+        if (!locked) {
+          updateSettings({ metronome: !s.metronome });
+        }
       } else if (e.key === 'l' || e.key === 'L') {
         if (!(isActive && settingsRef.current.mode === 'free')) {
           updateSettings({ loopEnabled: !settingsRef.current.loopEnabled });
@@ -483,6 +518,7 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode }> = ({ dat
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [
+    active,
     hasReport,
     isActive,
     sessionStatus,
@@ -692,7 +728,7 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode }> = ({ dat
         ) : null}
       </div>
 
-      {session.report ? (
+      {session.report && active ? (
         <SessionReportPanel
           report={session.report}
           songId={song.id}
