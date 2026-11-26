@@ -20,7 +20,9 @@ import {
   Turtle,
   X,
 } from 'lucide-react';
+import { type CoachGifSlot, useCoachGifSrc } from './coach-media';
 import { pickCoachQuip, readCoachMuted, writeCoachMuted } from './coach-quips';
+import { summarizePasses } from './pass-stats';
 import {
   formatBarRange,
   formatDuration,
@@ -147,30 +149,48 @@ const SmallRing: React.FC<{ label: string; value: number; detail: string }> = ({
 const CoachQuipCard: React.FC<{ report: SessionReport }> = ({ report }) => {
   const [muted, setMuted] = useState(readCoachMuted);
   const quip = useMemo(() => pickCoachQuip(report), [report]);
+  const loud = quip.mood === 'dragging' || quip.mood === 'rushing' || quip.mood === 'both';
+  let slot: CoachGifSlot | null = null;
+  if (loud || quip.mood === 'rough') {
+    slot = 'off-tempo';
+  } else if (quip.mood === 'perfect') {
+    slot = 'great';
+  }
+  const gif = useCoachGifSrc(muted ? null : slot);
+  const [gifFailed, setGifFailed] = useState(false);
   if (muted) {
     return null;
   }
-  const loud = quip.mood === 'dragging' || quip.mood === 'rushing' || quip.mood === 'both';
   return (
     <figure
-      className="relative flex items-center gap-3 rounded-card border border-separator bg-content-secondary py-3 pr-10 pl-3.5"
+      className="relative overflow-hidden rounded-card border border-separator bg-content-secondary"
       aria-label="Coach"
     >
-      <span
-        aria-hidden
-        className={`grid size-9 shrink-0 place-items-center rounded-full ${
-          loud ? 'bg-red text-white' : 'bg-accent-soft text-accent-text'
-        } ${loud ? 'rs-coach-shake' : ''}`}
-      >
-        <Megaphone className="size-4.5" />
-      </span>
-      <blockquote
-        className={`min-w-0 text-label ${
-          loud ? 'text-title-3 font-bold tracking-tight uppercase' : 'text-headline'
-        }`}
-      >
-        {quip.line}
-      </blockquote>
+      {gif && !gifFailed ? (
+        <img
+          src={gif}
+          alt=""
+          onError={() => setGifFailed(true)}
+          className="block max-h-[220px] w-full bg-black object-contain"
+        />
+      ) : null}
+      <div className="flex items-center gap-3 py-3 pr-10 pl-3.5">
+        <span
+          aria-hidden
+          className={`grid size-9 shrink-0 place-items-center rounded-full ${
+            loud ? 'bg-red text-white' : 'bg-accent-soft text-accent-text'
+          } ${loud ? 'rs-coach-shake' : ''}`}
+        >
+          <Megaphone className="size-4.5" />
+        </span>
+        <blockquote
+          className={`min-w-0 text-label ${
+            loud ? 'text-title-3 font-bold tracking-tight uppercase' : 'text-headline'
+          }`}
+        >
+          {quip.line}
+        </blockquote>
+      </div>
       <button
         type="button"
         onClick={() => {
@@ -179,11 +199,70 @@ const CoachQuipCard: React.FC<{ report: SessionReport }> = ({ report }) => {
         }}
         aria-label="Turn the coach off"
         title="Turn the coach off"
-        className="absolute top-2 right-2 grid size-6 place-items-center rounded-[5px] text-tertiary hover:bg-fill-secondary hover:text-label"
+        className="absolute top-2 right-2 grid size-6 place-items-center rounded-[5px] bg-content-secondary/80 text-secondary hover:bg-fill-secondary hover:text-label"
       >
         <X className="size-3.5" aria-hidden />
       </button>
     </figure>
+  );
+};
+
+/** Loop sessions: how each time through the section went, best pass highlighted. */
+const LoopPasses: React.FC<{ report: SessionReport }> = ({ report }) => {
+  const { passes, best } = useMemo(() => summarizePasses(report.results), [report.results]);
+  if (passes.length < 2) {
+    return null;
+  }
+  const first = passes.find((p) => p.complete) ?? passes[0];
+  const lastComplete = [...passes].reverse().find((p) => p.complete) ?? passes[passes.length - 1];
+  const trend = Math.round(lastComplete.accuracyPct - first.accuracyPct);
+  let trendText = 'steady from first to last pass';
+  if (trend > 0) {
+    trendText = `+${trend}% from first to last pass`;
+  } else if (trend < 0) {
+    trendText = `${trend}% from first to last pass (tired?)`;
+  }
+  return (
+    <section>
+      <SectionTitle accessory={trendText}>
+        Loop passes{best ? ` · best was pass ${best.pass + 1}` : ''}
+      </SectionTitle>
+      <ol className="space-y-1.5 rounded-card border border-separator bg-content-secondary px-3.5 py-3">
+        {passes.map((p) => {
+          const isBest = best?.pass === p.pass;
+          const pct = Math.round(p.accuracyPct);
+          return (
+            <li key={p.pass} className="flex items-center gap-3 text-callout">
+              <span className="tabular w-14 shrink-0 text-secondary">Pass {p.pass + 1}</span>
+              <span className="relative h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-fill">
+                <span
+                  className="absolute inset-y-0 left-0 rounded-full"
+                  style={{
+                    width: `${Math.max(2, pct)}%`,
+                    background: isBest ? 'var(--rs-green)' : heatColor(p.accuracyPct),
+                    opacity: p.complete ? 1 : 0.45,
+                  }}
+                />
+              </span>
+              <span className="tabular w-10 shrink-0 text-right font-medium text-label">
+                {pct}%
+              </span>
+              <span className="tabular w-16 shrink-0 text-right text-subheadline text-tertiary">
+                {p.meanAbsOffsetMs != null ? `±${Math.round(p.meanAbsOffsetMs)} ms` : '—'}
+              </span>
+              <span className="w-16 shrink-0 text-subheadline">
+                {isBest ? (
+                  <span className="flex items-center gap-1 font-medium text-green">
+                    <Trophy className="size-3.5" aria-hidden /> Best
+                  </span>
+                ) : null}
+                {!p.complete ? <span className="text-tertiary">partial</span> : null}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
   );
 };
 
@@ -344,6 +423,8 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
             </div>
           </div>
         </div>
+
+        <LoopPasses report={report} />
 
         {/* Timing */}
         <section>
