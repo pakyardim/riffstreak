@@ -10,7 +10,6 @@ import {
   Guitar,
   Hand,
   LoaderCircle,
-  Megaphone,
   Music4,
   Rabbit,
   Repeat,
@@ -189,15 +188,7 @@ const CoachQuipCard: React.FC<{ report: SessionReport }> = ({ report }) => {
           className="block max-h-[220px] w-full bg-black object-contain"
         />
       ) : null}
-      <div className="flex items-center gap-3 py-3 pr-10 pl-3.5">
-        <span
-          aria-hidden
-          className={`grid size-9 shrink-0 place-items-center rounded-full ${
-            loud ? 'bg-red text-white' : 'bg-accent-soft text-accent-text'
-          } ${loud ? 'rs-coach-shake' : ''}`}
-        >
-          <Megaphone className="size-4.5" />
-        </span>
+      <div className="py-3 pr-10 pl-4">
         <div className="min-w-0">
           <blockquote className={`text-label ${quoteClass}`}>
             {quip.classic ? `“${quip.line}”` : quip.line}
