@@ -90,4 +90,17 @@ describe('coach quips', () => {
     }
     expect(gifs.size).toBeGreaterThanOrEqual(4);
   });
+
+  it('a take with a few mistakes always gets "Not quite my tempo." and its scene', () => {
+    for (let i = 0; i < 20; i++) {
+      const q = pickCoachQuip({
+        ...take(75, 10, 15),
+        startedAt: `2026-11-26T19:${String(i).padStart(2, '0')}:00.000Z`,
+      });
+      expect(q.mood).toBe('fine');
+      expect(q.line).toBe('Not quite my tempo.');
+      expect(q.sceneGif).toBe(true);
+    }
+    expect(coachLines('fine')).toEqual(['Not quite my tempo.']);
+  });
 });

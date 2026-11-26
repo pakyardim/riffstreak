@@ -71,7 +71,7 @@ const MOOD_GIFS: Record<CoachMood, string[]> = {
   'out-of-tune': [GIF.answer, GIF.answerTwoShot, GIF.eyeCloseUp, GIF.leaningIn, GIF.stareDark],
   rough: [GIF.bandRoom, GIF.stareShadow, GIF.stareDark, GIF.stareIntense, GIF.leaningIn],
   perfect: [GIF.smileFist, GIF.calm],
-  fine: [GIF.calm, GIF.stareTempo],
+  fine: [GIF.tempoHands, GIF.tempoHandsCaption, GIF.tempoGrimace, GIF.tempoGetItOver],
 };
 
 /** Every GIF the coach may show for a mood (tests). */
@@ -87,7 +87,11 @@ const CLASSIC_LINES: Partial<Record<CoachMood, string[]>> = {
   both: [RUSHING_OR_DRAGGING, NOT_MY_TEMPO],
   'out-of-tune': [MARS_BAR, SABOTAGING],
   rough: [NOT_MY_TEMPO],
+  fine: [NOT_MY_TEMPO],
 };
+
+/** Moods that always get a film line (never one of ours). */
+const ALWAYS_CLASSIC: ReadonlySet<CoachMood> = new Set<CoachMood>(['fine']);
 
 const OUR_LINES: Record<CoachMood, string[]> = {
   dragging: [
@@ -120,11 +124,8 @@ const OUR_LINES: Record<CoachMood, string[]> = {
     'I have heard better from a guitar falling down the stairs.',
     'Rough take. Slow it down, nobody is timing you. Except me.',
   ],
-  fine: [
-    'Not bad. Not good either. Again.',
-    'Decent. Now do it ten times in a row.',
-    'Getting there. Tighten it up.',
-  ],
+  // A take with a few mistakes always gets the film line (see ALWAYS_CLASSIC).
+  fine: [],
 };
 
 /** Share of hits (percent) that must be off on one side before the coach calls it out. */
@@ -205,7 +206,8 @@ export function pickCoachQuip(report: MoodInput & Pick<SessionReport, 'startedAt
   const gifIndex = (h >>> 9) % 997;
   const moodGifs = MOOD_GIFS[mood];
   const moodGif = moodGifs[gifIndex % moodGifs.length];
-  if (classics.length > 0 && h % 2 === 0) {
+  const ours = OUR_LINES[mood];
+  if (classics.length > 0 && (h % 2 === 0 || ALWAYS_CLASSIC.has(mood) || ours.length === 0)) {
     const line = classics[(h >>> 1) % classics.length];
     const scenes = LINE_GIFS[line];
     if (scenes && scenes.length > 0) {
@@ -219,7 +221,6 @@ export function pickCoachQuip(report: MoodInput & Pick<SessionReport, 'startedAt
     }
     return { mood, line, classic: true, gifUrl: moodGif, sceneGif: false };
   }
-  const ours = OUR_LINES[mood];
   return {
     mood,
     line: ours[(h >>> 1) % ours.length],
