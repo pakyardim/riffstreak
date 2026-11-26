@@ -1,0 +1,687 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as alphaTab from '@coderline/alphatab';
+import {
+  barRangeToTickRange,
+  buildReference,
+  DEFAULT_MATCH_OPTIONS,
+  importSongFile,
+  SongImportError,
+  summarizeScore,
+  tickRangeToBarRange,
+} from '@riffstreak/practice-engine';
+import { Badge, EmptyState, IconButton, MacButton, Toolbar } from '@riffstreak/ui-shared';
+import {
+  ChevronLeft,
+  CloudOff,
+  FileMusic,
+  Info,
+  LoaderCircle,
+  PanelRight,
+  RefreshCw,
+  TriangleAlert,
+} from 'lucide-react';
+import { ApiError, songsApi } from '../api/songs-api';
+import { useAudioInputControls } from '../audio/audio-input-context';
+import { useNavigation } from '../navigation';
+import { AlphaTabView } from '../practice/alphatab-view';
+import { LiveHud } from '../practice/live-hud';
+import { NoteOverlay } from '../practice/note-overlay';
+import { PracticeToolbar } from '../practice/practice-toolbar';
+import {
+  allowedSettingsPatch,
+  effectivePlayback,
+  FORMAT_LABELS,
+  formatDuration,
+  hasTablature,
+  isEchoOfAppliedRange,
+  isTypingTarget,
+  orderTracksForPractice,
+  resolveLoopRange,
+  resolvePracticeSettings,
+  sameSettings,
+  toSongPracticeSettings,
+} from '../practice/practice-utils';
+import { SessionReportPanel } from '../practice/session-report';
+import { NoticeBar } from '../practice/ui/notice-bar';
+import { useAlphaTabPlayback } from '../practice/use-alphatab-playback';
+import { usePracticeSession } from '../practice/use-practice-session';
+import type { SongDto } from '../api/songs-api';
+import type { AlphaTabApi } from '../practice/alphatab-view';
+import type { LoopSelection, ResolvedPracticeSettings } from '../practice/practice-utils';
+import type { PracticeTarget } from '../practice/session-report';
+import type {
+  ReferenceTrack,
+  SongFormat,
+  SongSummary,
+  TickRange,
+} from '@riffstreak/practice-engine';
+
+interface LoadedSong {
+  song: SongDto;
+  score: alphaTab.model.Score;
+  format: SongFormat;
+  summary: SongSummary;
+  warnings: string[];
+}
+
+type LoadState =
+  | { status: 'loading' }
+  | { status: 'error'; kind: 'api' | 'import' | 'not-found'; message: string }
+  | { status: 'ready'; data: LoadedSong };
+
+const SETTINGS_SAVE_DEBOUNCE_MS = 800;
+
+async function loadSong(songId: string): Promise<LoadedSong> {
+  const [song, bytes] = await Promise.all([songsApi.get(songId), songsApi.getFile(songId)]);
+  // Let the loading state paint before the (synchronous) import.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const imported = importSongFile(bytes, song.fileName);
+  const summary = summarizeScore(imported.score, imported.format);
+  return {
+    song,
+    score: imported.score,
+    format: imported.format,
+    summary,
+    warnings: imported.warnings,
+  };
+}
+
+const INSPECTOR_STORAGE_KEY = 'riffstreak.player.inspector';
+
+function readInspectorOpen(): boolean {
+  try {
+    return window.localStorage.getItem(INSPECTOR_STORAGE_KEY) !== 'closed';
+  } catch {
+    return true;
+  }
+}
+
+function writeInspectorOpen(open: boolean): void {
+  try {
+    window.localStorage.setItem(INSPECTOR_STORAGE_KEY, open ? 'open' : 'closed');
+  } catch {
+    // Per-viewer convenience only.
+  }
+}
+
+/** Full-height page column: toolbar first, then a centred state in the scroll area. */
+const StatePage: React.FC<{ back: React.ReactNode; title?: string; children: React.ReactNode }> = ({
+  back,
+  title,
+  children,
+}) => (
+  <div className="flex h-full min-h-0 flex-1 flex-col bg-window">
+    <Toolbar leading={back} title={title} />
+    <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-8">
+      {children}
+    </div>
+  </div>
+);
+
+export const SongPlayerPage: React.FC<{ songId: string }> = ({ songId }) => {
+  const { navigate } = useNavigation();
+  const [load, setLoad] = useState<LoadState>({ status: 'loading' });
+  const [reloadKey, setReloadKey] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoad({ status: 'loading' });
+    loadSong(songId)
+      .then((data) => {
+        if (!cancelled) {
+          setLoad({ status: 'ready', data });
+        }
+      })
+      .catch((e: unknown) => {
+        if (cancelled) {
+          return;
+        }
+        if (e instanceof SongImportError) {
+          setLoad({ status: 'error', kind: 'import', message: e.message });
+        } else if (e instanceof ApiError && e.status === 404) {
+          setLoad({ status: 'error', kind: 'not-found', message: 'This song no longer exists.' });
+        } else if (e instanceof ApiError) {
+          setLoad({ status: 'error', kind: 'api', message: e.message });
+        } else {
+          setLoad({
+            status: 'error',
+            kind: 'import',
+            message: e instanceof Error ? e.message : 'The song could not be opened.',
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [songId, reloadKey]);
+
+  const back = (
+    <IconButton
+      label="Back to Library"
+      icon={<ChevronLeft />}
+      onClick={() => navigate({ name: 'library' })}
+    />
+  );
+
+  if (load.status === 'loading') {
+    return (
+      <StatePage back={back} title="Opening song…">
+        <EmptyState
+          icon={<LoaderCircle className="animate-spin" />}
+          title="Opening song…"
+          message="Downloading and reading the file."
+        />
+      </StatePage>
+    );
+  }
+
+  if (load.status === 'error') {
+    return (
+      <StatePage back={back}>
+        <EmptyState
+          icon={load.kind === 'api' ? <CloudOff /> : <TriangleAlert />}
+          title={load.kind === 'import' ? 'This file could not be read' : 'Could not open the song'}
+          message={load.message}
+          action={
+            <>
+              <MacButton onClick={() => navigate({ name: 'library' })}>Back to Library</MacButton>
+              {load.kind === 'api' ? (
+                <MacButton
+                  variant="prominent"
+                  icon={<RefreshCw />}
+                  onClick={() => setReloadKey((k) => k + 1)}
+                >
+                  Retry
+                </MacButton>
+              ) : null}
+            </>
+          }
+        />
+      </StatePage>
+    );
+  }
+
+  return <SongPlayer key={load.data.song.id} data={load.data} back={back} />;
+};
+
+const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode }> = ({ data, back }) => {
+  const { song, score, summary, warnings } = data;
+  const { navigate } = useNavigation();
+  // Level-free controls: the meter reads the level itself, so this page does not re-render 10x/s.
+  const audio = useAudioInputControls();
+
+  const [settings, setSettings] = useState<ResolvedPracticeSettings>(() =>
+    resolvePracticeSettings(song.settings, summary)
+  );
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const updateSettings = useCallback((patch: Partial<ResolvedPracticeSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      return sameSettings(prev, next) ? prev : next;
+    });
+  }, []);
+
+  // Persist per-song choices (debounced); flush on leave.
+  const savedRef = useRef(settings);
+  const saveTimer = useRef<number | null>(null);
+  useEffect(() => {
+    if (sameSettings(savedRef.current, settings)) {
+      return undefined;
+    }
+    saveTimer.current = window.setTimeout(() => {
+      saveTimer.current = null;
+      savedRef.current = settings;
+      songsApi
+        .update(song.id, { settings: toSongPracticeSettings(settings) })
+        .catch((e: unknown) => {
+          console.warn('[practice] could not save song settings', e);
+        });
+    }, SETTINGS_SAVE_DEBOUNCE_MS);
+    return () => {
+      if (saveTimer.current != null) {
+        window.clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+    };
+  }, [settings, song.id]);
+  useEffect(
+    () => () => {
+      const latest = settingsRef.current;
+      if (!sameSettings(savedRef.current, latest)) {
+        songsApi
+          .update(song.id, { settings: toSongPracticeSettings(latest) })
+          .catch((e: unknown) => {
+            console.warn('[practice] could not save song settings', e);
+          });
+      }
+    },
+    [song.id]
+  );
+
+  const playable = useMemo(() => orderTracksForPractice(summary.tracks), [summary.tracks]);
+
+  const referenceState = useMemo((): { ref: ReferenceTrack | null; error: string | null } => {
+    try {
+      const ref = buildReference(score, settings.trackIndex);
+      return {
+        ref,
+        error:
+          ref.events.length === 0
+            ? 'The selected track has no notes to play. Pick another part.'
+            : null,
+      };
+    } catch (e) {
+      return { ref: null, error: e instanceof Error ? e.message : 'Could not prepare this track.' };
+    }
+  }, [score, settings.trackIndex]);
+  const reference = referenceState.ref;
+  const referenceRef = useRef(reference);
+  referenceRef.current = reference;
+
+  // The section the user dragged across the tab, kept exactly as alphaTab made it. Bars typed in
+  // the toolbar or picked from a suggestion clear it and go through the engine's bar mapping.
+  const [selection, setSelection] = useState<LoopSelection | null>(null);
+  const range = useMemo((): TickRange | null => {
+    if (!reference) {
+      return null;
+    }
+    try {
+      return resolveLoopRange(settings.loopBars, selection, (first, last) =>
+        barRangeToTickRange(reference, first, last)
+      );
+    } catch {
+      return null;
+    }
+  }, [reference, settings.loopBars, selection]);
+  const rangeRef = useRef(range);
+  rangeRef.current = range;
+
+  const [api, setApi] = useState<AlphaTabApi | null>(null);
+  const [playerReady, setPlayerReady] = useState(false);
+  const [midiVersion, setMidiVersion] = useState(0);
+  const [listening, setListening] = useState(false);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(readInspectorOpen);
+  const toggleInspector = useCallback(() => {
+    setInspectorOpen((open) => {
+      writeInspectorOpen(!open);
+      return !open;
+    });
+  }, []);
+
+  // Free mode aligns one take of the section, so its click never loops.
+  const looping = settings.loopEnabled && settings.mode === 'realtime';
+  const session = usePracticeSession({
+    songId: song.id,
+    reference,
+    api,
+    playerReady,
+    mode: settings.mode,
+    speed: settings.speed,
+    range,
+    looping,
+    freeModePlayback: settings.metronome,
+  });
+  const sessionActiveRef = useRef(session.isActive);
+  sessionActiveRef.current = session.isActive;
+
+  const playback = effectivePlayback(settings, { listening });
+  useAlphaTabPlayback({
+    api,
+    score,
+    playerReady,
+    midiVersion,
+    trackIndex: settings.trackIndex,
+    backing: playback.backing,
+    metronome: playback.metronome,
+    countIn: settings.countIn && !listening,
+    speed: settings.speed,
+    range,
+    looping: looping || (listening && settings.loopEnabled),
+  });
+
+  // alphaTab selection (drag across the tab) -> loop section. The selection itself is practised;
+  // its bars are only shown and saved.
+  const handleRangeChange = useCallback(
+    (r: TickRange | null) => {
+      const ref = referenceRef.current;
+      if (!ref || sessionActiveRef.current) {
+        return;
+      }
+      if (!r) {
+        setSelection(null);
+        if (settingsRef.current.loopBars) {
+          updateSettings({ loopBars: null });
+        }
+        return;
+      }
+      // alphaTab reporting back a range this page applied (bar inputs, suggestions, MIDI reload).
+      if (isEchoOfAppliedRange(r, rangeRef.current)) {
+        return;
+      }
+      try {
+        const tb = tickRangeToBarRange(ref, r);
+        const bars: [number, number] = [tb[0], tb[1]];
+        setSelection({ range: { startTick: r.startTick, endTick: r.endTick }, bars });
+        updateSettings({ loopBars: bars });
+      } catch (e) {
+        console.warn('[practice] could not map selection to bars', e);
+      }
+    },
+    [updateSettings]
+  );
+
+  // Toolbar changes: explicit bars replace a drag selection; speed is locked while a take starts.
+  const sessionStatusRef = useRef(session.status);
+  sessionStatusRef.current = session.status;
+  const handleToolbarChange = useCallback(
+    (patch: Partial<ResolvedPracticeSettings>) => {
+      const allowed = allowedSettingsPatch(patch, sessionStatusRef.current);
+      if ('loopBars' in allowed) {
+        setSelection(null);
+      }
+      updateSettings(allowed);
+    },
+    [updateSettings]
+  );
+
+  // "Listen" = plain playback of the full mix, nothing judged.
+  useEffect(() => {
+    if (!api || !listening) {
+      return undefined;
+    }
+    // The emitter fires once on subscription with the current (still paused) state: skip it.
+    let registering = true;
+    const off = api.playerStateChanged.on((e) => {
+      if (!registering && e.state === alphaTab.synth.PlayerState.Paused) {
+        setListening(false);
+      }
+    });
+    registering = false;
+    return off;
+  }, [api, listening]);
+
+  const toggleListen = useCallback(() => {
+    if (!api) {
+      return;
+    }
+    if (listening) {
+      api.stop();
+      setListening(false);
+      return;
+    }
+    if (sessionActiveRef.current || !playerReady) {
+      return;
+    }
+    setListening(true);
+    // Let the mix effect unmute the tracks first.
+    window.setTimeout(() => {
+      if (!api.play()) {
+        setListening(false);
+      }
+    }, 30);
+  }, [api, listening, playerReady]);
+
+  const {
+    start: startTake,
+    stop: stopTake,
+    dismissReport,
+    isActive,
+    status: sessionStatus,
+  } = session;
+  const hasReport = session.report != null;
+  const startSession = useCallback(() => {
+    if (listening && api) {
+      api.stop();
+      setListening(false);
+    }
+    setBannerDismissed(false);
+    void startTake();
+  }, [api, listening, startTake]);
+
+  // Keyboard: Space = start/stop, L = loop.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target) || hasReport) {
+        return;
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (isActive) {
+          if (sessionStatus !== 'finishing') {
+            stopTake();
+          }
+        } else if (listening) {
+          toggleListen();
+        } else {
+          startSession();
+        }
+      } else if (e.key === 'l' || e.key === 'L') {
+        if (!(isActive && settingsRef.current.mode === 'free')) {
+          updateSettings({ loopEnabled: !settingsRef.current.loopEnabled });
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [
+    hasReport,
+    isActive,
+    sessionStatus,
+    listening,
+    startSession,
+    stopTake,
+    toggleListen,
+    updateSettings,
+  ]);
+
+  const onPractice = useCallback(
+    (target: PracticeTarget) => {
+      const patch: Partial<ResolvedPracticeSettings> = {};
+      if (target.barRange) {
+        setSelection(null);
+        patch.loopBars = [target.barRange[0], target.barRange[1]];
+        patch.loopEnabled = settingsRef.current.mode === 'realtime';
+      }
+      if (target.speed != null) {
+        patch.speed = target.speed;
+      }
+      updateSettings(patch);
+      dismissReport();
+    },
+    [dismissReport, updateSettings]
+  );
+
+  const handleMidiLoaded = useCallback(() => setMidiVersion((v) => v + 1), []);
+  const openSettings = useCallback(() => navigate({ name: 'settings' }), [navigate]);
+  const followerBeatId =
+    settings.mode === 'free' && session.isActive ? (session.followerEvent?.beatId ?? null) : null;
+  const { resultsByBeat, resultsVersion } = session;
+  const overlay = useMemo(
+    () => (
+      <NoteOverlay
+        api={api}
+        score={score}
+        resultsByBeat={resultsByBeat}
+        resultsVersion={resultsVersion}
+        followerBeatId={followerBeatId}
+      />
+    ),
+    [api, score, resultsByBeat, resultsVersion, followerBeatId]
+  );
+
+  let startBlockedReason: string | null = null;
+  if (referenceState.error) {
+    startBlockedReason = referenceState.error;
+  } else if (!api) {
+    startBlockedReason = 'Rendering the tab…';
+  } else if (!playerReady && (settings.mode === 'realtime' || settings.metronome)) {
+    startBlockedReason = 'Loading sounds…';
+  }
+
+  const followerBarNumber =
+    session.followerEvent && reference
+      ? (reference.bars[session.followerEvent.playbackBarIndex]?.barNumber ?? null)
+      : null;
+  const selectedTrack = summary.tracks.find((t) => t.index === settings.trackIndex);
+  const trackName = selectedTrack?.name || `Track ${settings.trackIndex + 1}`;
+  const selectedHasNoTab = selectedTrack != null && !hasTablature(selectedTrack);
+  const banner = session.error ?? session.notice;
+
+  const artist = song.artist || summary.artist || null;
+  const subtitle = [
+    artist,
+    FORMAT_LABELS[data.format],
+    `${summary.barCount} bars`,
+    formatDuration(summary.durationMs),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  if (playable.length === 0) {
+    return (
+      <StatePage back={back} title={song.title}>
+        <EmptyState
+          icon={<FileMusic />}
+          title="No guitar part in this song"
+          message="The file only contains drum tracks or empty tracks. Export the song again including the guitar track (MIDI or Guitar Pro)."
+        />
+      </StatePage>
+    );
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-window">
+      <Toolbar
+        leading={back}
+        title={song.title}
+        subtitle={subtitle}
+        trailing={
+          <>
+            {warnings.length > 0 ? (
+              <span title={warnings.join('\n')}>
+                <Badge tone="yellow" icon={<Info />}>
+                  {warnings.length} import note{warnings.length === 1 ? '' : 's'}
+                </Badge>
+              </span>
+            ) : null}
+            <IconButton
+              label="Inspector"
+              tooltip={inspectorOpen ? 'Hide inspector' : 'Show inspector'}
+              icon={<PanelRight />}
+              active={inspectorOpen}
+              onClick={toggleInspector}
+            />
+          </>
+        }
+      />
+
+      <PracticeToolbar
+        settings={settings}
+        onChange={handleToolbarChange}
+        tracks={summary.tracks}
+        barCount={summary.barCount}
+        status={session.status}
+        startBlockedReason={startBlockedReason}
+        onStart={startSession}
+        onStop={stopTake}
+        listening={listening}
+        onToggleListen={toggleListen}
+        latencyMs={audio.settings.latencyOffsetMs}
+        onOpenSettings={openSettings}
+        api={api}
+        score={score}
+        liveAccuracyPct={
+          settings.mode === 'realtime' && session.liveStats.judged > 0
+            ? session.liveStats.accuracyPct
+            : null
+        }
+        followerBarNumber={followerBarNumber}
+      />
+
+      {banner && !bannerDismissed ? (
+        <NoticeBar
+          tone={session.error ? 'red' : 'yellow'}
+          icon={<TriangleAlert />}
+          onDismiss={() => setBannerDismissed(true)}
+        >
+          {banner}
+        </NoticeBar>
+      ) : null}
+      {referenceState.error ? (
+        <NoticeBar tone="yellow" icon={<TriangleAlert />}>
+          {referenceState.error}
+        </NoticeBar>
+      ) : null}
+      {selectedHasNoTab && !referenceState.error ? (
+        <NoticeBar tone="neutral" icon={<Info />}>
+          This part has no tablature in the file (no string tuning), so it is shown as standard
+          notation. Your notes are still judged by pitch.
+        </NoticeBar>
+      ) : null}
+
+      <div className="flex min-h-0 flex-1">
+        <section className="relative min-h-0 min-w-0 flex-1" aria-label={`${trackName} tablature`}>
+          <AlphaTabView
+            score={score}
+            trackIndex={settings.trackIndex}
+            interactive={!session.isActive}
+            onApiChange={setApi}
+            onPlayerReadyChange={setPlayerReady}
+            onMidiLoaded={handleMidiLoaded}
+            onPlaybackRangeChange={handleRangeChange}
+            overlay={overlay}
+          />
+        </section>
+        {inspectorOpen ? (
+          <aside
+            aria-label="Inspector"
+            className="w-[288px] shrink-0 overflow-y-auto border-l border-separator bg-window"
+          >
+            <LiveHud
+              mode={settings.mode}
+              status={session.status}
+              stats={session.liveStats}
+              lastResult={session.lastResult}
+              pass={session.pass}
+              looping={looping}
+              countIn={settings.countIn}
+              detectedCount={session.detectedCount}
+              followerBarNumber={followerBarNumber}
+              audioStatus={audio.status}
+              audioError={audio.error}
+              analysisActive={session.analysisActive}
+              sourceKind={audio.settings.sourceKind}
+              backingAudible={settings.mode === 'realtime' && playback.backing !== 'none'}
+              hitWindowMs={DEFAULT_MATCH_OPTIONS.hitWindowMs}
+              goodWindowMs={DEFAULT_MATCH_OPTIONS.goodWindowMs}
+              onStartAudio={() => {
+                audio
+                  .start()
+                  .catch((e: unknown) => console.warn('[practice] audio start failed', e));
+              }}
+            />
+          </aside>
+        ) : null}
+      </div>
+
+      {session.report ? (
+        <SessionReportPanel
+          report={session.report}
+          songId={song.id}
+          attemptSaveState={session.attemptSaveState}
+          attemptError={session.attemptError}
+          onRetrySave={session.retrySaveAttempt}
+          onTryAgain={() => {
+            dismissReport();
+            startSession();
+          }}
+          onClose={dismissReport}
+          onPractice={onPractice}
+          onCalibrate={openSettings}
+        />
+      ) : null}
+    </div>
+  );
+};

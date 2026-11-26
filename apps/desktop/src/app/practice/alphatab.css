@@ -1,0 +1,80 @@
+/*
+ * alphaTab only creates the cursor / selection elements; their look is up to the host app.
+ * Colours come from the design tokens (libs/ui-shared/src/styles.css). The sheet itself is always
+ * white paper (--rs-paper); its wrapper carries the `paper-scope` utility, which pins the accent
+ * and status tokens to their light values, so the cursor, selection and note markers below look
+ * the same in light and dark appearance.
+ */
+
+/*
+ * Declared on the paper (not on .rs-alphatab) so var() resolves against the pinned light values:
+ * custom properties are computed where they are declared.
+ */
+.rs-alphatab .paper-scope {
+  /* Note result markers (note-overlay.tsx). */
+  --rs-note-good: var(--rs-green);
+  --rs-note-warn: var(--rs-yellow);
+  --rs-note-bad: var(--rs-red);
+}
+
+/* Current bar: a quiet tint. */
+.rs-alphatab .at-cursor-bar {
+  background: color-mix(in srgb, var(--rs-accent) 7%, transparent);
+}
+
+/* Current beat: a thin accent line. */
+.rs-alphatab .at-cursor-beat {
+  background: var(--rs-accent);
+  width: 2px;
+  border-radius: 1px;
+}
+
+/* Playback range selection (drag across the tab). */
+.rs-alphatab .at-selection div {
+  background: var(--rs-accent-soft);
+}
+
+/* Notes being played. */
+.rs-alphatab .at-highlight * {
+  fill: var(--rs-accent);
+  stroke: var(--rs-accent);
+}
+
+.rs-alphatab .at-surface {
+  cursor: default;
+}
+
+@keyframes rs-verdict-pop {
+  0% {
+    transform: scale(0.92);
+    opacity: 0;
+  }
+  30% {
+    transform: scale(1.03);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.rs-verdict-pop {
+  animation: rs-verdict-pop 260ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes rs-marker-in {
+  from {
+    opacity: 0;
+    transform: scaleX(0.5);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+.rs-note-marker {
+  animation: rs-marker-in 160ms cubic-bezier(0.2, 0, 0, 1);
+  transform-origin: center;
+}
