@@ -13,6 +13,7 @@ import {
   Cable,
   CalendarDays,
   Guitar,
+  History,
   ListMusic,
   Mic,
   Music2,
@@ -298,7 +299,7 @@ const Sidebar: React.FC<{
                     <SongTabRow
                       song={song}
                       active={route.name === 'song' && route.songId === song.songId}
-                      shortcut={i < 6 ? `⌘${i + 3}` : undefined}
+                      shortcut={i < 6 ? `⌘${i + 4}` : undefined}
                       onOpen={() => navigate({ name: 'song', songId: song.songId })}
                       onClose={() => closeSong(song.songId)}
                     />
@@ -306,6 +307,15 @@ const Sidebar: React.FC<{
                 ))}
               </ul>
             ) : null}
+          </li>
+          <li>
+            <NavItem
+              icon={<History />}
+              label="History"
+              shortcut="⌘3"
+              active={route.name === 'history'}
+              onClick={() => navigate({ name: 'history' })}
+            />
           </li>
         </ul>
 
@@ -341,7 +351,7 @@ const Sidebar: React.FC<{
  * source-list sidebar (native vibrancy in Tauri) and an opaque content column. Each page renders
  * its own <Toolbar> as the first child and then its own scroll container.
  *
- * Shortcuts: ⌘1 Today, ⌘2 Library, ⌘3… open songs, ⌘W close the song on screen, ⌘, Settings,
+ * Shortcuts: ⌘1 Today, ⌘2 Library, ⌘3 History, ⌘4… open songs, ⌘W close the song on screen, ⌘, Settings,
  * ⌃⌘S show / hide the sidebar.
  */
 export const AppShell: React.FC<{ children: ReactNode }> = ({ children }) => {
@@ -389,9 +399,12 @@ export const AppShell: React.FC<{ children: ReactNode }> = ({ children }) => {
       } else if (e.key === ',') {
         e.preventDefault();
         navigate({ name: 'settings' });
-      } else if (/^[3-8]$/.test(e.key)) {
-        // ⌘3.. open song tabs in sidebar order.
-        const song = openSongs[Number(e.key) - 3];
+      } else if (e.key === '3') {
+        e.preventDefault();
+        navigate({ name: 'history' });
+      } else if (/^[4-9]$/.test(e.key)) {
+        // ⌘4.. open song tabs in sidebar order.
+        const song = openSongs[Number(e.key) - 4];
         if (song) {
           e.preventDefault();
           navigate({ name: 'song', songId: song.songId });

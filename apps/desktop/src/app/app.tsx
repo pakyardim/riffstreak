@@ -4,6 +4,7 @@ import { AudioInputProvider } from './audio/audio-input-context';
 import { AppShell } from './components/layout/app-shell';
 import { SessionProvider } from './contexts/session-context';
 import { NavigationProvider, useNavigation } from './navigation';
+import { HistoryPage } from './pages/history-page';
 import { HomePage } from './pages/home-page';
 import { LibraryPage } from './pages/library-page';
 import { SettingsPage } from './pages/settings-page';
@@ -21,6 +22,7 @@ const Pages: React.FC = () => {
     <>
       {route.name === 'dashboard' ? <HomePage /> : null}
       {route.name === 'library' ? <LibraryPage /> : null}
+      {route.name === 'history' ? <HistoryPage /> : null}
       {route.name === 'settings' ? <SettingsPage /> : null}
       {openSongs.map(({ songId }) => {
         const active = songId === shownSongId;

@@ -184,6 +184,13 @@ export const songsApi = {
     return request(`/songs/${encodeURIComponent(songId)}/attempts${qs ? `?${qs}` : ''}`);
   },
 
+  /** One saved attempt with its full session report. */
+  getAttempt(songId: string, attemptId: string): Promise<AttemptDto> {
+    return request(
+      `/songs/${encodeURIComponent(songId)}/attempts/${encodeURIComponent(attemptId)}`
+    );
+  },
+
   stats(): Promise<PracticeStatsDto> {
     return request('/practice-stats');
   },

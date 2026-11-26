@@ -19,6 +19,7 @@ import React, {
  * - pages/home-page.tsx      `export const HomePage: React.FC`
  * - pages/library-page.tsx   `export const LibraryPage: React.FC`
  * - pages/song-player-page.tsx `export const SongPlayerPage: React.FC<{ songId: string; active?: boolean }>`
+ * - pages/history-page.tsx   `export const HistoryPage: React.FC`
  * - pages/settings-page.tsx  `export const SettingsPage: React.FC`
  * - practice/calibration-panel.tsx `export const CalibrationPanel: React.FC<{ onDone?: (latencyMs: number) => void }>`
  *   (rendered inside the settings page; saves the result itself via useAudioInput().updateSettings)
@@ -26,6 +27,7 @@ import React, {
 export type AppRoute =
   | { name: 'dashboard' }
   | { name: 'library' }
+  | { name: 'history' }
   /** `title` (optional) labels the sidebar tab until the page has loaded the song. */
   | { name: 'song'; songId: string; title?: string }
   | { name: 'settings' };

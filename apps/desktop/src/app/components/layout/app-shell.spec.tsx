@@ -118,7 +118,7 @@ describe('AppShell', () => {
     unmount();
   });
 
-  it('keeps song tabs while switching pages, ⌘3 opens one and closing returns to Library', async () => {
+  it('keeps song tabs while switching pages, ⌘4 opens one and closing returns to Library', async () => {
     const { container, unmount } = await mountApp(
       { name: 'song', songId: 'abc', title: 'Plug In Baby' },
       <div>page</div>
@@ -129,6 +129,10 @@ describe('AppShell', () => {
 
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: '3', metaKey: true }));
+    });
+    expect(activeRows(container)).toEqual(['History']);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '4', metaKey: true }));
     });
     expect(activeRows(container)).toEqual(['Plug In Baby']);
 
