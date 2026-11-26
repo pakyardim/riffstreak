@@ -78,3 +78,31 @@
   animation: rs-marker-in 160ms cubic-bezier(0.2, 0, 0, 1);
   transform-origin: center;
 }
+
+/* Session report coach: a short angry shake when the take was off the beat. */
+@keyframes rs-coach-shake {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  20% {
+    transform: rotate(-14deg);
+  }
+  40% {
+    transform: rotate(12deg);
+  }
+  60% {
+    transform: rotate(-8deg);
+  }
+  80% {
+    transform: rotate(5deg);
+  }
+}
+.rs-coach-shake {
+  animation: rs-coach-shake 0.6s ease-in-out 0.25s 2;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rs-coach-shake {
+    animation: none;
+  }
+}

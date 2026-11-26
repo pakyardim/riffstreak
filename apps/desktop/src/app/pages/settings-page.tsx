@@ -2,6 +2,7 @@ import React from 'react';
 import { Toolbar } from '@riffstreak/ui-shared';
 import { AboutSettingsPanel } from '../components/settings/about-settings';
 import { AudioInputSettingsPanel } from '../components/settings/audio-input-settings';
+import { CoachSettingsPanel } from '../components/settings/coach-settings';
 import { LatencySettingsPanel } from '../components/settings/latency-settings';
 
 /** System Settings style page: toolbar, then one scroll column of grouped sections. */
@@ -12,6 +13,7 @@ export const SettingsPage: React.FC = () => (
       <div className="mx-auto max-w-[720px] space-y-7 px-8 py-6">
         <AudioInputSettingsPanel />
         <LatencySettingsPanel />
+        <CoachSettingsPanel />
         <AboutSettingsPanel />
       </div>
     </div>

@@ -10,6 +10,7 @@ import {
   Guitar,
   Hand,
   LoaderCircle,
+  Megaphone,
   Music4,
   Rabbit,
   Repeat,
@@ -17,7 +18,9 @@ import {
   Timer,
   Trophy,
   Turtle,
+  X,
 } from 'lucide-react';
+import { pickCoachQuip, readCoachMuted, writeCoachMuted } from './coach-quips';
 import {
   formatBarRange,
   formatDuration,
@@ -139,6 +142,50 @@ const SmallRing: React.FC<{ label: string; value: number; detail: string }> = ({
     </div>
   </div>
 );
+
+/** The band teacher from hell weighs in on the take (mutable; remembered per viewer). */
+const CoachQuipCard: React.FC<{ report: SessionReport }> = ({ report }) => {
+  const [muted, setMuted] = useState(readCoachMuted);
+  const quip = useMemo(() => pickCoachQuip(report), [report]);
+  if (muted) {
+    return null;
+  }
+  const loud = quip.mood === 'dragging' || quip.mood === 'rushing' || quip.mood === 'both';
+  return (
+    <figure
+      className="relative flex items-center gap-3 rounded-card border border-separator bg-content-secondary py-3 pr-10 pl-3.5"
+      aria-label="Coach"
+    >
+      <span
+        aria-hidden
+        className={`grid size-9 shrink-0 place-items-center rounded-full ${
+          loud ? 'bg-red text-white' : 'bg-accent-soft text-accent-text'
+        } ${loud ? 'rs-coach-shake' : ''}`}
+      >
+        <Megaphone className="size-4.5" />
+      </span>
+      <blockquote
+        className={`min-w-0 text-label ${
+          loud ? 'text-title-3 font-bold tracking-tight uppercase' : 'text-headline'
+        }`}
+      >
+        {quip.line}
+      </blockquote>
+      <button
+        type="button"
+        onClick={() => {
+          writeCoachMuted(true);
+          setMuted(true);
+        }}
+        aria-label="Turn the coach off"
+        title="Turn the coach off"
+        className="absolute top-2 right-2 grid size-6 place-items-center rounded-[5px] text-tertiary hover:bg-fill-secondary hover:text-label"
+      >
+        <X className="size-3.5" aria-hidden />
+      </button>
+    </figure>
+  );
+};
 
 const LegendDot: React.FC<{ color: string; children: ReactNode }> = ({ color, children }) => (
   <span className="flex items-center gap-1.5">
@@ -269,6 +316,7 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
       }
     >
       <div className="space-y-6 px-5 py-5">
+        <CoachQuipCard report={report} />
         {/* Header: headline accuracy + pitch / timing */}
         <div className="flex items-center gap-5">
           <ProgressRing
