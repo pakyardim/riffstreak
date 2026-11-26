@@ -1,18 +1,41 @@
 import type { SessionReport } from '@riffstreak/practice-engine';
 
 /**
- * "Tough love" one-liners from an over-the-top band teacher, picked from the take's timing.
- * Original lines plus a short nod to the "rushing or dragging" scene everyone knows. Text only:
- * no film stills or clips (those are not ours to ship).
+ * "Tough love" one-liners from an over-the-top band teacher (Fletcher, Whiplash), picked from
+ * how the take went. The film's own lines come up about half the time; the rest are ours.
  */
-export type CoachMood = 'dragging' | 'rushing' | 'both' | 'perfect' | 'rough' | 'fine';
+export type CoachMood =
+  | 'dragging'
+  | 'rushing'
+  | 'both'
+  | 'out-of-tune'
+  | 'perfect'
+  | 'rough'
+  | 'fine';
 
 export interface CoachQuip {
   mood: CoachMood;
   line: string;
+  /** A line from the film (vs. one of ours). */
+  classic: boolean;
 }
 
-const LINES: Record<CoachMood, string[]> = {
+const RUSHING_OR_DRAGGING = 'Were you rushing or were you dragging?';
+const NOT_MY_TEMPO = 'Not quite my tempo.';
+
+/** The film's lines, per mood. */
+const CLASSIC_LINES: Partial<Record<CoachMood, string[]>> = {
+  dragging: [NOT_MY_TEMPO, RUSHING_OR_DRAGGING],
+  rushing: [NOT_MY_TEMPO, RUSHING_OR_DRAGGING],
+  both: [RUSHING_OR_DRAGGING, NOT_MY_TEMPO],
+  'out-of-tune': [
+    "Do you think you're out of tune? What are you... there's no fucking Mars Bar down there, what are you looking at? Look up here, look at me. Do you think you were out of tune?",
+    "Either you're deliberately out of tune and sabotaging my band, or you don't know you're out of tune, and that's even worse.",
+  ],
+  rough: [NOT_MY_TEMPO],
+};
+
+const OUR_LINES: Record<CoachMood, string[]> = {
   dragging: [
     'You were dragging. The band left without you three bars ago.',
     'Dragging. I have seen glaciers with better time.',
@@ -26,9 +49,12 @@ const LINES: Record<CoachMood, string[]> = {
     'Too early. You played bar five before I finished counting four.',
   ],
   both: [
-    'Were you rushing or were you dragging?',
     'Early, then late, then early. Pick a tempo. Any tempo.',
     'Your timing has range. That is not a compliment.',
+  ],
+  'out-of-tune': [
+    'Those chords. Tune the guitar, or fret them properly. Ideally both.',
+    'Half those strings were playing a different song.',
   ],
   perfect: [
     'That was my tempo. Do not let it go to your head.',
@@ -51,13 +77,46 @@ const LINES: Record<CoachMood, string[]> = {
 const SIDE_THRESHOLD_PCT = 25;
 /** One side must lead the other by this much to be "the" problem. */
 const SIDE_LEAD_PCT = 12;
+/** Chords: at least this many chord events played, and under this share fully right. */
+const MIN_CHORDS_JUDGED = 4;
+const CHORD_OK_PCT = 65;
+/** No chords to go by: pitch accuracy (of played notes) under this is out of tune. */
+const PITCH_OK_PCT = 55;
+const MIN_NOTES_PLAYED = 8;
 
-export function coachMood(
-  report: Pick<SessionReport, 'accuracyPct' | 'earlyPct' | 'latePct' | 'timingAccuracyPct'>
-): CoachMood {
+type MoodInput = Pick<
+  SessionReport,
+  'accuracyPct' | 'earlyPct' | 'latePct' | 'timingAccuracyPct' | 'pitchAccuracyPct'
+> & { results?: SessionReport['results'] };
+
+/** Played chords (2+ notes expected) that were wrong or only partly right. */
+export function chordAccuracy(
+  results: SessionReport['results'] | undefined
+): { judged: number; okPct: number } | null {
+  const chords = (results ?? []).filter((r) => r.expectedNoteCount >= 2 && r.verdict !== 'missed');
+  if (chords.length === 0) {
+    return null;
+  }
+  const ok = chords.filter((r) => r.verdict === 'hit').length;
+  return { judged: chords.length, okPct: (ok / chords.length) * 100 };
+}
+
+function outOfTune(report: MoodInput): boolean {
+  const chords = chordAccuracy(report.results);
+  if (chords && chords.judged >= MIN_CHORDS_JUDGED) {
+    return chords.okPct < CHORD_OK_PCT;
+  }
+  const played = (report.results ?? []).filter((r) => r.verdict !== 'missed').length;
+  return played >= MIN_NOTES_PLAYED && report.pitchAccuracyPct < PITCH_OK_PCT;
+}
+
+export function coachMood(report: MoodInput): CoachMood {
   const { earlyPct, latePct, accuracyPct } = report;
   if (accuracyPct >= 95 && earlyPct + latePct < 15) {
     return 'perfect';
+  }
+  if (outOfTune(report)) {
+    return 'out-of-tune';
   }
   const late = latePct >= SIDE_THRESHOLD_PCT && latePct - earlyPct >= SIDE_LEAD_PCT;
   const early = earlyPct >= SIDE_THRESHOLD_PCT && earlyPct - latePct >= SIDE_LEAD_PCT;
@@ -83,15 +142,21 @@ function seed(text: string): number {
   return h >>> 0;
 }
 
-export function pickCoachQuip(
-  report: Pick<
-    SessionReport,
-    'accuracyPct' | 'earlyPct' | 'latePct' | 'timingAccuracyPct' | 'startedAt'
-  >
-): CoachQuip {
+export function pickCoachQuip(report: MoodInput & Pick<SessionReport, 'startedAt'>): CoachQuip {
   const mood = coachMood(report);
-  const options = LINES[mood];
-  return { mood, line: options[seed(report.startedAt) % options.length] };
+  const h = seed(report.startedAt);
+  const classics = CLASSIC_LINES[mood] ?? [];
+  // About half the takes get a line from the film when the mood has one.
+  if (classics.length > 0 && h % 2 === 0) {
+    return { mood, line: classics[(h >>> 1) % classics.length], classic: true };
+  }
+  const ours = OUR_LINES[mood];
+  return { mood, line: ours[(h >>> 1) % ours.length], classic: false };
+}
+
+/** Every line a mood can produce (tests, settings preview). */
+export function coachLines(mood: CoachMood): string[] {
+  return [...(CLASSIC_LINES[mood] ?? []), ...OUR_LINES[mood]];
 }
 
 /** localStorage key: the user turned the coach off (per-viewer convenience). */

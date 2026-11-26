@@ -149,7 +149,19 @@ const SmallRing: React.FC<{ label: string; value: number; detail: string }> = ({
 const CoachQuipCard: React.FC<{ report: SessionReport }> = ({ report }) => {
   const [muted, setMuted] = useState(readCoachMuted);
   const quip = useMemo(() => pickCoachQuip(report), [report]);
-  const loud = quip.mood === 'dragging' || quip.mood === 'rushing' || quip.mood === 'both';
+  const loud =
+    quip.mood === 'dragging' ||
+    quip.mood === 'rushing' ||
+    quip.mood === 'both' ||
+    quip.mood === 'out-of-tune';
+  // Shouting works for one-liners; a long rant stays readable in bold.
+  const shout = loud && quip.line.length <= 60;
+  let quoteClass = 'text-headline';
+  if (shout) {
+    quoteClass = 'text-title-3 font-bold tracking-tight uppercase';
+  } else if (loud) {
+    quoteClass = 'text-headline font-bold';
+  }
   let slot: CoachGifSlot | null = null;
   if (loud || quip.mood === 'rough') {
     slot = 'off-tempo';
@@ -183,13 +195,14 @@ const CoachQuipCard: React.FC<{ report: SessionReport }> = ({ report }) => {
         >
           <Megaphone className="size-4.5" />
         </span>
-        <blockquote
-          className={`min-w-0 text-label ${
-            loud ? 'text-title-3 font-bold tracking-tight uppercase' : 'text-headline'
-          }`}
-        >
-          {quip.line}
-        </blockquote>
+        <div className="min-w-0">
+          <blockquote className={`text-label ${quoteClass}`}>
+            {quip.classic ? `“${quip.line}”` : quip.line}
+          </blockquote>
+          {quip.classic ? (
+            <figcaption className="mt-0.5 text-subheadline text-secondary">— Fletcher</figcaption>
+          ) : null}
+        </div>
       </div>
       <button
         type="button"
