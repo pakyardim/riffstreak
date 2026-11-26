@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gitar Tonu</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="dot"></span>Gitar Tonu</div>
+    <nav>
+      <button data-tab="tone" class="active">Ton</button>
+      <button data-tab="library">Gitarlar ve akortlar</button>
+      <button data-tab="settings">Ayarlar</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- Tone -->
+    <section id="tab-tone" class="tab active">
+      <div class="rig">
+        <label>Gitar
+          <select id="guitar"></select>
+        </label>
+        <label>Akort
+          <select id="tuning"></select>
+        </label>
+        <div class="rig-info" id="rig-info"></div>
+      </div>
+
+      <div class="log" id="log">
+        <div class="empty" id="empty">
+          <h2>Hangi şarkıyı çalıyorsun?</h2>
+          <p>Şarkıyı ve istersen bölümü yaz. Örneğin <em>Holy Wars, Megadeth, solo</em>. Ton Logic'te kanal şeridinin <strong>Setting</strong> menüsüne düşer.</p>
+          <div class="chips">
+            <button class="chip">Ana riff ve ritimler</button>
+            <button class="chip">Solo</button>
+            <button class="chip">Clean intro</button>
+          </div>
+        </div>
+      </div>
+
+      <form class="composer" id="composer">
+        <textarea id="message" rows="1" placeholder="Şarkı, sanatçı, bölüm… (Enter: gönder, Shift+Enter: yeni satır)"></textarea>
+        <button type="button" id="new-chat" class="ghost" title="Yeni ton">Yeni</button>
+        <button type="submit" id="send">Tonu kur</button>
+      </form>
+    </section>
+
+    <!-- Library -->
+    <section id="tab-library" class="tab">
+      <div class="cols">
+        <div class="panel">
+          <h2>Gitarlar</h2>
+          <ul class="list" id="guitar-list"></ul>
+          <h3>Gitar ekle / düzenle</h3>
+          <form id="guitar-form" class="form">
+            <input type="hidden" name="id">
+            <label>Ad<input name="name" required placeholder="ör. Ibanez RG7421"></label>
+            <div class="row">
+              <label>Tel sayısı<input name="strings" type="number" min="4" max="9" value="6" required></label>
+              <label>Manyetik tipi
+                <select name="pickup_type"><option value="passive">Pasif</option><option value="active">Aktif</option></select>
+              </label>
+            </div>
+            <label>Manyetikler<input name="pickups" placeholder="ör. 2 humbucker, 3 single coil, HSS"></label>
+            <label>Kontroller<input name="controls" placeholder="ör. 3'lü seçici, volume, tone"></label>
+            <label>Varsayılan akort<select name="default_tuning"></select></label>
+            <label>Notlar<textarea name="notes" rows="2" placeholder="Ton için bilinmesi gerekenler (isteğe bağlı)"></textarea></label>
+            <div class="actions"><button type="reset" class="ghost">Temizle</button><button type="submit">Kaydet</button></div>
+          </form>
+        </div>
+        <div class="panel">
+          <h2>Akortlar</h2>
+          <ul class="list" id="tuning-list"></ul>
+          <h3>Akort ekle</h3>
+          <form id="tuning-form" class="form">
+            <label>Ad<input name="name" required placeholder="ör. Drop C (7 tel)"></label>
+            <label>Teller, kalından inceye<input name="notes" required placeholder="ör. C G C F A# D G"></label>
+            <p class="hint">Transpose, 6. tele göre hesaplanır (7 telde soldan ikinci, 6 telde en kalın).</p>
+            <div class="actions"><button type="submit">Kaydet</button></div>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- Settings -->
+    <section id="tab-settings" class="tab">
+      <div class="cols">
+        <div class="panel">
+          <h2>Ayarlar</h2>
+          <form id="config-form" class="form">
+            <label>Claude Code yolu<input name="claudePath" placeholder="/Users/…/.local/bin/claude"></label>
+            <label>Model <span class="muted">(boş: Claude Code'un varsayılanı)</span><input name="model" placeholder="ör. opus, sonnet"></label>
+            <label>Ton klasörü (Channel Strip Settings/Track)<input name="trackDir"></label>
+            <label>Logic Pro uygulaması<input name="logicApp"></label>
+            <label>Port<input name="port" type="number" min="1024" max="65535"></label>
+            <div class="actions"><button type="submit">Kaydet</button></div>
+            <p class="hint" id="data-dir"></p>
+          </form>
+        </div>
+        <div class="panel">
+          <h2>Kontrol</h2>
+          <ul class="checks" id="checks"></ul>
+          <div class="actions"><button type="button" class="ghost" id="recheck">Tekrar kontrol et</button></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>

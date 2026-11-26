@@ -1,0 +1,10 @@
+{
+  "id": "schechter-demon-7",
+  "name": "Schechter Demon 7",
+  "strings": 7,
+  "pickups": "2 humbuckers (high output)",
+  "pickup_type": "active",
+  "controls": "3-way pickup selector (bridge / both / neck), master volume, master tone",
+  "default_tuning": "7-cs-std",
+  "notes": "Extended-range 7-string, 26.5\" scale: keep the low end tight (high-pass ~80-110 Hz) and the gate tight for palm-muted low-string riffs."
+}

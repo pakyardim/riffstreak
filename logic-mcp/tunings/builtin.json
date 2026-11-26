@@ -1,0 +1,20 @@
+[
+  { "id": "6-e-std", "name": "E standard", "notes": ["E", "A", "D", "G", "B", "E"] },
+  { "id": "6-eb-std", "name": "Eb standard", "notes": ["D#", "G#", "C#", "F#", "A#", "D#"] },
+  { "id": "6-d-std", "name": "D standard", "notes": ["D", "G", "C", "F", "A", "D"] },
+  { "id": "6-cs-std", "name": "C# standard", "notes": ["C#", "F#", "B", "E", "G#", "C#"] },
+  { "id": "6-c-std", "name": "C standard", "notes": ["C", "F", "A#", "D#", "G", "C"] },
+  { "id": "6-b-std", "name": "B standard (6 tel)", "notes": ["B", "E", "A", "D", "F#", "B"] },
+  { "id": "6-drop-d", "name": "Drop D", "notes": ["D", "A", "D", "G", "B", "E"] },
+  { "id": "6-drop-cs", "name": "Drop C#", "notes": ["C#", "G#", "C#", "F#", "A#", "D#"] },
+  { "id": "6-drop-c", "name": "Drop C", "notes": ["C", "G", "C", "F", "A", "D"] },
+  { "id": "6-drop-b", "name": "Drop B", "notes": ["B", "F#", "B", "E", "G#", "C#"] },
+  { "id": "6-drop-a", "name": "Drop A (6 tel)", "notes": ["A", "E", "A", "D", "F#", "B"] },
+  { "id": "7-b-std", "name": "B standard (7 tel)", "notes": ["B", "E", "A", "D", "G", "B", "E"] },
+  { "id": "7-cs-std", "name": "C# standard (7 tel, 6. tel C#)", "notes": ["G#", "C#", "F#", "B", "E", "G#", "C#"] },
+  { "id": "7-a-std", "name": "A standard (7 tel)", "notes": ["A", "D", "G", "C", "F", "A", "D"] },
+  { "id": "7-drop-a", "name": "Drop A (7 tel)", "notes": ["A", "E", "A", "D", "G", "B", "E"] },
+  { "id": "7-drop-g", "name": "Drop G (7 tel)", "notes": ["G", "D", "G", "C", "F", "A", "D"] },
+  { "id": "8-fs-std", "name": "F# standard (8 tel)", "notes": ["F#", "B", "E", "A", "D", "G", "B", "E"] },
+  { "id": "8-drop-e", "name": "Drop E (8 tel)", "notes": ["E", "B", "E", "A", "D", "G", "B", "E"] }
+]
