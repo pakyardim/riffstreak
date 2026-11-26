@@ -1,24 +1,317 @@
-/* Tailwind initialized in app styles */
+/*
+ * RiffStreak design tokens (see docs/design/DESIGN_SYSTEM.md).
+ * Raw values live in --rs-* custom properties (light in :root, dark under prefers-color-scheme),
+ * and are exposed to Tailwind v4 through @theme inline (bg-window, text-label, border-separator, ...).
+ * This file is imported by apps/desktop/src/styles.css right after `@import 'tailwindcss'`.
+ */
 
 :root {
-  --primary-orange: 249 115 22;
-  --primary-orange-dark: 234 88 12;
-  --background: 10 10 10;
-  --background-secondary: 26 26 26;
+  color-scheme: light dark;
+
+  --rs-window: #f5f5f7;
+  --rs-content: #ffffff;
+  --rs-content-secondary: #f2f2f4;
+  --rs-sidebar: rgb(236 236 240 / 0.78);
+  --rs-label: rgb(0 0 0 / 0.86);
+  --rs-label-secondary: rgb(0 0 0 / 0.55);
+  --rs-label-tertiary: rgb(0 0 0 / 0.32);
+  --rs-separator: rgb(0 0 0 / 0.1);
+  --rs-fill: rgb(120 120 128 / 0.16);
+  --rs-fill-secondary: rgb(120 120 128 / 0.1);
+  --rs-accent: #ff9500;
+  --rs-accent-soft: rgb(255 149 0 / 0.14);
+  --rs-on-accent: #ffffff;
+  --rs-green: #34c759;
+  --rs-yellow: #ffcc00;
+  --rs-red: #ff3b30;
+  --rs-red-text: #d70015;
+  --rs-accent-text: #c93400;
+  --rs-blue: #007aff;
+  /* Status colours for text on content surfaces (darker than the fills in light mode for contrast). */
+  --rs-green-text: #1e7b34;
+  --rs-yellow-text: #866200;
+  --rs-display: #1c1c1e;
+  --rs-display-label: #f5f5f7;
+  --rs-paper: #ffffff;
+  /*
+   * Tab paper is always white, so everything drawn on it uses the light values in both
+   * appearances (not overridden in dark mode). Applied by the `paper-scope` utility.
+   */
+  --rs-paper-accent: #ff9500;
+  --rs-paper-accent-soft: rgb(255 149 0 / 0.14);
+  --rs-paper-green: #34c759;
+  --rs-paper-yellow: #ffcc00;
+  --rs-paper-red: #ff3b30;
+  --rs-control-raised: #ffffff;
+  --rs-knob: #ffffff;
+  --rs-display-secondary: rgb(255 255 255 / 0.45);
+  --rs-display-separator: rgb(255 255 255 / 0.1);
+  --rs-shadow-popover: 0 10px 30px rgb(0 0 0 / 0.18), 0 0 0 0.5px rgb(0 0 0 / 0.12);
+  --rs-shadow-raised: 0 0.5px 1.5px rgb(0 0 0 / 0.18), 0 0 0 0.5px rgb(0 0 0 / 0.06);
 }
 
-.glass {
-  background-color: rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.2);
+@media (prefers-color-scheme: dark) {
+  :root {
+    --rs-window: #1e1e1f;
+    --rs-content: #2a2a2c;
+    --rs-content-secondary: #323234;
+    --rs-sidebar: rgb(40 40 44 / 0.72);
+    --rs-label: rgb(255 255 255 / 0.88);
+    --rs-label-secondary: rgb(255 255 255 / 0.56);
+    --rs-label-tertiary: rgb(255 255 255 / 0.3);
+    --rs-separator: rgb(255 255 255 / 0.1);
+    --rs-fill: rgb(120 120 128 / 0.28);
+    --rs-fill-secondary: rgb(120 120 128 / 0.2);
+    --rs-accent: #ff9f0a;
+    --rs-accent-soft: rgb(255 159 10 / 0.2);
+    --rs-on-accent: #1d1d1f;
+    --rs-green: #30d158;
+    --rs-yellow: #ffd60a;
+    --rs-red: #ff453a;
+    --rs-red-text: #ff453a;
+    --rs-accent-text: #ff9f0a;
+    --rs-blue: #0a84ff;
+    --rs-green-text: #30d158;
+    --rs-yellow-text: #ffd60a;
+    --rs-display: #111113;
+    --rs-display-label: #f5f5f7;
+    --rs-control-raised: #636366;
+    --rs-shadow-popover: 0 10px 30px rgb(0 0 0 / 0.45), 0 0 0 0.5px rgb(255 255 255 / 0.12);
+    --rs-shadow-raised: 0 0.5px 1.5px rgb(0 0 0 / 0.4);
+  }
 }
 
-.glass-dark {
-  background-color: rgba(0, 0, 0, 0.3);
-  backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+@theme inline {
+  --color-window: var(--rs-window);
+  --color-content: var(--rs-content);
+  --color-content-secondary: var(--rs-content-secondary);
+  --color-sidebar: var(--rs-sidebar);
+  --color-label: var(--rs-label);
+  --color-secondary: var(--rs-label-secondary);
+  --color-tertiary: var(--rs-label-tertiary);
+  --color-separator: var(--rs-separator);
+  --color-fill: var(--rs-fill);
+  --color-fill-secondary: var(--rs-fill-secondary);
+  --color-accent: var(--rs-accent);
+  --color-accent-soft: var(--rs-accent-soft);
+  --color-on-accent: var(--rs-on-accent);
+  --color-green: var(--rs-green);
+  --color-yellow: var(--rs-yellow);
+  --color-red: var(--rs-red);
+  --color-red-text: var(--rs-red-text);
+  --color-accent-text: var(--rs-accent-text);
+  --color-blue: var(--rs-blue);
+  --color-green-text: var(--rs-green-text);
+  --color-yellow-text: var(--rs-yellow-text);
+  --color-display: var(--rs-display);
+  --color-display-label: var(--rs-display-label);
+  --color-paper: var(--rs-paper);
+  --color-raised: var(--rs-control-raised);
+  --color-knob: var(--rs-knob);
+  --color-display-secondary: var(--rs-display-secondary);
+  --color-display-separator: var(--rs-display-separator);
+
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro', 'Helvetica Neue', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, monospace;
+
+  --text-large-title: 26px;
+  --text-large-title--line-height: 32px;
+  --text-large-title--font-weight: 700;
+  --text-title-1: 22px;
+  --text-title-1--line-height: 28px;
+  --text-title-1--font-weight: 700;
+  --text-title-2: 17px;
+  --text-title-2--line-height: 22px;
+  --text-title-2--font-weight: 600;
+  --text-title-3: 15px;
+  --text-title-3--line-height: 20px;
+  --text-title-3--font-weight: 600;
+  --text-headline: 13px;
+  --text-headline--line-height: 16px;
+  --text-headline--font-weight: 600;
+  --text-body: 13px;
+  --text-body--line-height: 16px;
+  --text-callout: 12px;
+  --text-callout--line-height: 15px;
+  --text-subheadline: 11px;
+  --text-subheadline--line-height: 14px;
+  --text-caption: 10px;
+  --text-caption--line-height: 13px;
+  --text-caption--font-weight: 500;
+
+  --radius-control: 6px;
+  --radius-menu: 8px;
+  --radius-card: 10px;
+  --radius-sheet: 12px;
+
+  --shadow-popover: var(--rs-shadow-popover);
+  --shadow-raised: var(--rs-shadow-raised);
+
+  --ease-mac: cubic-bezier(0.2, 0, 0, 1);
 }
 
-.text-glow {
-  text-shadow: 0 0 10px rgba(249, 115, 22, 0.5);
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: var(--rs-window);
+    color: var(--rs-label);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 16px;
+    -webkit-font-smoothing: antialiased;
+    -webkit-user-select: none;
+    user-select: none;
+    cursor: default;
+    overflow: hidden;
+  }
+
+  input,
+  textarea,
+  [contenteditable='true'] {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  :focus-visible {
+    outline: none;
+    box-shadow:
+      0 0 0 1px var(--rs-window),
+      0 0 0 4px color-mix(in srgb, var(--rs-accent) 45%, transparent);
+  }
+
+  ::selection {
+    background: var(--rs-accent-soft);
+  }
+}
+
+/*
+ * Inside Tauri the window is transparent so the native sidebar vibrancy shows through; the page
+ * background must not cover it (the content column paints --rs-window itself). The attribute is
+ * set by apps/desktop/index.html and the AppShell when running in Tauri.
+ */
+:root[data-rs-runtime='tauri'] body {
+  background: transparent;
+}
+
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * Small group labels (sidebar groups, inspector sections, stat tiles). Sentence case, not
+ * uppercase (current macOS style); card titles use text-headline instead. See DESIGN_SYSTEM.md.
+ */
+@utility section-label {
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--rs-label-secondary);
+}
+
+/*
+ * Focus ring drawn inside the element, for controls whose parent clips overflow (Stepper
+ * buttons, rows inside an overflow-hidden card) where the global outer ring would be cut off.
+ */
+@utility focus-ring-inset {
+  &:focus-visible {
+    box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--rs-accent) 60%, transparent);
+  }
+}
+
+/* Light token values for content drawn on the always-white tab paper. */
+@utility paper-scope {
+  --rs-accent: var(--rs-paper-accent);
+  --rs-accent-soft: var(--rs-paper-accent-soft);
+  --rs-green: var(--rs-paper-green);
+  --rs-yellow: var(--rs-paper-yellow);
+  --rs-red: var(--rs-paper-red);
+  --rs-label: rgb(0 0 0 / 0.86);
+  --rs-window: var(--rs-paper);
+}
+
+@utility vibrant-sidebar {
+  background: var(--rs-sidebar);
+  -webkit-backdrop-filter: blur(30px) saturate(1.8);
+  backdrop-filter: blur(30px) saturate(1.8);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Slider (macOS-style thin track, round knob, accent fill) */
+.rs-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  background: transparent;
+  cursor: default;
+}
+.rs-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--rs-accent) 0,
+    var(--rs-accent) var(--rs-slider-pct, 0%),
+    var(--rs-fill) var(--rs-slider-pct, 0%),
+    var(--rs-fill) 100%
+  );
+}
+.rs-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 999px;
+  background: var(--rs-knob);
+  box-shadow:
+    0 0.5px 2px rgb(0 0 0 / 0.35),
+    0 0 0 0.5px rgb(0 0 0 / 0.12);
+}
+.rs-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--rs-fill);
+}
+.rs-slider::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--rs-accent);
+}
+.rs-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 999px;
+  background: var(--rs-knob);
+  box-shadow: 0 0.5px 2px rgb(0 0 0 / 0.35);
+}
+
+/* Sheet entrance */
+@keyframes rs-sheet-in {
+  from {
+    transform: translateY(-16px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+.rs-sheet-in {
+  animation: rs-sheet-in 200ms cubic-bezier(0.2, 0, 0, 1);
 }
