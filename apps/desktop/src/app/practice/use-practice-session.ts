@@ -16,6 +16,7 @@ import { EMPTY_LIVE_STATS, mergeLatestResults } from './practice-utils';
 import {
   compactReportForSave,
   isFalseStart,
+  trimTrailingMisses,
   resetPlayerAfterAbortedCountIn,
   resolveStartTick,
   startTimeoutSec,
@@ -437,6 +438,29 @@ export function usePracticeSession(options: UsePracticeSessionOptions): UsePract
               : null;
           resultsByBeatRef.current.clear();
           handleResults(results);
+        }
+
+        // Stopped by hand: the notes the cursor passed after the player went quiet (before
+        // pressing Stop) are not counted, neither in the score nor as red marks on the tab.
+        if (reason === 'stopped' && cfg.buildReportOnFinish !== false) {
+          const trimmed = trimTrailingMisses(results);
+          if (trimmed.dropped > 0) {
+            results = trimmed.results;
+            resultsByBeatRef.current.clear();
+            mergeLatestResults(resultsByBeatRef.current, results);
+            uiRef.current.version += 1;
+            const lastKept = results[results.length - 1];
+            const lastEvent = lastKept ? ref.events[lastKept.eventId] : undefined;
+            if (covered && lastEvent && passes <= 1) {
+              covered = {
+                startTick: covered.startTick,
+                endTick: Math.min(
+                  covered.endTick,
+                  lastEvent.tick + Math.max(1, lastEvent.durationTicks)
+                ),
+              };
+            }
+          }
         }
         flushUi();
 

@@ -1,4 +1,9 @@
-import type { ReferenceTrack, SessionReport, TickRange } from '@riffstreak/practice-engine';
+import type {
+  NoteResult,
+  ReferenceTrack,
+  SessionReport,
+  TickRange,
+} from '@riffstreak/practice-engine';
 
 /**
  * Pure helpers for one practice take that encode alphaTab 1.9 player behaviour
@@ -201,4 +206,23 @@ export const MIN_REPORT_NOTES = 4;
 /** The stopped take was too short to be worth a report (see `MIN_REPORT_DURATION_MS`). */
 export function isFalseStart(durationMs: number, judgedNotes: number): boolean {
   return durationMs < MIN_REPORT_DURATION_MS || judgedNotes < MIN_REPORT_NOTES;
+}
+
+/**
+ * A stopped take: the player usually stops playing a moment before pressing Stop, and the notes
+ * the cursor passed in between were judged "missed". Drops the trailing run of missed notes after
+ * the last note that was played (in playback order: pass, then event), so stopping late does not
+ * cost accuracy. Nothing played at all returns [] (the take gets no report).
+ */
+export function trimTrailingMisses(results: readonly NoteResult[]): {
+  results: NoteResult[];
+  dropped: number;
+} {
+  const ordered = [...results].sort((a, b) => a.pass - b.pass || a.eventId - b.eventId);
+  let last = ordered.length - 1;
+  while (last >= 0 && ordered[last].verdict === 'missed') {
+    last--;
+  }
+  const kept = ordered.slice(0, last + 1);
+  return { results: kept, dropped: ordered.length - kept.length };
 }

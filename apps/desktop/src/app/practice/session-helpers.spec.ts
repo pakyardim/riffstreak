@@ -6,6 +6,7 @@ import {
   MAX_SAVED_RESULTS,
   resetPlayerAfterAbortedCountIn,
   resolveStartTick,
+  trimTrailingMisses,
   snapReportedTick,
   startTimeoutSec,
 } from './session-helpers';
@@ -243,5 +244,50 @@ describe('isFalseStart', () => {
   it('keeps a real take', () => {
     expect(isFalseStart(8000, 4)).toBe(false);
     expect(isFalseStart(45_000, 60)).toBe(false);
+  });
+});
+
+describe('trimTrailingMisses', () => {
+  const note = (pass: number, eventId: number, verdict: NoteResult['verdict']): NoteResult => ({
+    eventId,
+    barIndex: 0,
+    playbackBarIndex: 0,
+    beatId: eventId,
+    pass,
+    verdict,
+    timingOffsetMs: verdict === 'missed' ? null : 0,
+    timingGrade: null,
+    expectedMidi: [40],
+    playedMidi: verdict === 'missed' ? null : [40],
+    matchedNoteCount: verdict === 'missed' ? 0 : 1,
+    expectedNoteCount: 1,
+    playedSongMs: null,
+  });
+
+  it('drops the missed notes after the last played one (stopped late)', () => {
+    const out = trimTrailingMisses([
+      note(0, 0, 'hit'),
+      note(0, 1, 'missed'),
+      note(0, 2, 'wrong-pitch'),
+      note(0, 3, 'missed'),
+      note(0, 4, 'missed'),
+    ]);
+    expect(out.dropped).toBe(2);
+    expect(out.results.map((r) => r.eventId)).toEqual([0, 1, 2]);
+  });
+
+  it('uses playback order across loop passes', () => {
+    const out = trimTrailingMisses([
+      note(1, 0, 'missed'),
+      note(0, 5, 'hit'),
+      note(1, 1, 'missed'),
+      note(0, 6, 'missed'),
+    ]);
+    expect(out.results.map((r) => `${r.pass}:${r.eventId}`)).toEqual(['0:5']);
+  });
+
+  it('returns nothing when nothing was played and keeps a fully played take', () => {
+    expect(trimTrailingMisses([note(0, 0, 'missed')]).results).toEqual([]);
+    expect(trimTrailingMisses([note(0, 0, 'hit'), note(0, 1, 'hit')]).dropped).toBe(0);
   });
 });
