@@ -164,13 +164,23 @@ const CoachQuipCard: React.FC<{ report: SessionReport }> = ({ report }) => {
   let slot: CoachGifSlot | null = null;
   if (loud || quip.mood === 'rough') {
     slot = 'off-tempo';
-  } else if (quip.mood === 'perfect') {
+  } else {
     slot = 'great';
   }
   const slotGif = useCoachGif(muted ? null : slot);
-  // A film line shows its own scene, unless the user turned GIFs off for this slot.
+  // Order: GIFs turned off for this slot > the film line's own scene > a GIF the user picked
+  // for the slot > a Fletcher GIF picked for this take from the mood's set.
+  let gif: string | null = null;
   const slotTurnedOff = slotGif.custom && slotGif.src == null;
-  const gif = quip.gifUrl && !slotTurnedOff ? quip.gifUrl : slotGif.src;
+  if (!slotTurnedOff) {
+    if (quip.sceneGif && quip.gifUrl) {
+      gif = quip.gifUrl;
+    } else if (slotGif.custom) {
+      gif = slotGif.src;
+    } else {
+      gif = quip.gifUrl ?? null;
+    }
+  }
   const [gifFailed, setGifFailed] = useState(false);
   if (muted) {
     return null;

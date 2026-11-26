@@ -14,11 +14,11 @@ const SLOT_COPY: Record<CoachGifSlot, { label: string; description: string }> = 
   'off-tempo': {
     label: 'Off-tempo GIF',
     description:
-      'Shown when you were rushing, dragging or had a rough take. Default: Fletcher, not amused.',
+      'Rushing, dragging, out of tune or a rough take. Default: a different Fletcher GIF each take.',
   },
   great: {
     label: 'Great-take GIF',
-    description: 'Shown after a clean take. Default: Fletcher, almost impressed.',
+    description: 'Clean and decent takes. Default: Fletcher, almost impressed.',
   },
 };
 

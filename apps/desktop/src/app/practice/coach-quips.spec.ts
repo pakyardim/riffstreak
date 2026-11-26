@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { coachLines, coachMood, pickCoachQuip } from './coach-quips';
+import { coachGifs, coachLines, coachMood, pickCoachQuip } from './coach-quips';
 import type { NoteResult } from '@riffstreak/practice-engine';
 
 const take = (accuracyPct: number, earlyPct: number, latePct: number) => ({
@@ -74,20 +74,20 @@ describe('coach quips', () => {
     expect(coachLines('out-of-tune').some((l) => l.includes('Mars Bar'))).toBe(true);
   });
 
-  it('pairs "Not quite my tempo." with its scene', () => {
-    const seen = new Set<string>();
-    for (let i = 0; i < 40; i++) {
+  it('varies the GIF between takes and pairs film lines with their scene', () => {
+    const gifs = new Set<string>();
+    for (let i = 0; i < 60; i++) {
       const q = pickCoachQuip({
         ...take(70, 5, 45),
-        startedAt: `2026-11-26T18:00:${String(i).padStart(2, '0')}.000Z`,
+        startedAt: `2026-11-26T18:${String(i).padStart(2, '0')}:07.000Z`,
       });
+      expect(q.gifUrl).toBeTruthy();
+      gifs.add(q.gifUrl ?? '');
       if (q.line === 'Not quite my tempo.') {
-        expect(q.gifUrl).toContain('QCvy9LbHI0BUsLoLpk');
-        seen.add(q.line);
-      } else {
-        expect(q.gifUrl).toBeUndefined();
+        expect(q.sceneGif).toBe(true);
       }
+      expect(coachGifs('dragging')).toContain(q.gifUrl);
     }
-    expect(seen.size).toBe(1);
+    expect(gifs.size).toBeGreaterThanOrEqual(4);
   });
 });
