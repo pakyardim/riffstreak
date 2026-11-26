@@ -1,116 +1,184 @@
 import React from 'react';
-import { AudioVisualizer } from '@riffstreak/ui-shared';
-import { cn } from '@riffstreak/ui-shared';
-import { Mic, StopCircle, Clock, Activity, PlayCircle } from 'lucide-react';
+import { Badge, type BadgeTone, Card, MacButton, Meter, cn } from '@riffstreak/ui-shared';
+import { AlertTriangle, Cable, Mic, Play, Square } from 'lucide-react';
+import { formatLevelDb } from './format-level-db';
+import { useAudioInputControls, useAudioInputLevel } from '../audio/audio-input-context';
 import { useSession } from '../contexts/session-context';
+import { useNavigation } from '../navigation';
+
+/**
+ * Live input meter + dB readout. Reads the level itself so only this row re-renders ~10x/s, and
+ * passively, so showing it never keeps the input open while the tracker is stopped.
+ */
+const InputLevel: React.FC = () => {
+  const levelDb = useAudioInputLevel({ passive: true });
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-3">
+      <Meter levelDb={levelDb} className="min-w-24 flex-1" />
+      <span className="w-14 shrink-0 text-right text-callout text-secondary tabular">
+        {formatLevelDb(levelDb)}
+      </span>
+    </div>
+  );
+};
+
+interface TrackerState {
+  label: string;
+  tone: BadgeTone;
+  live: boolean;
+}
+
+const DOT_COLOR: Record<BadgeTone, string> = {
+  neutral: 'bg-tertiary',
+  accent: 'bg-accent',
+  green: 'bg-green',
+  yellow: 'bg-yellow',
+  red: 'bg-red',
+  blue: 'bg-blue',
+};
 
 export const PracticeSessionHero: React.FC<{ className?: string }> = ({ className }) => {
   const {
-    mediaStream,
     status,
     totalTimeMs,
+    dailyTotalTimeMs,
     formatTime,
-    sessionId,
     stopSession,
     startSession,
-    volumeDb,
+    sourceKind,
+    isPlaying,
+    error,
   } = useSession();
+  const { devices, activeDeviceId, settings, usingFallbackDevice } = useAudioInputControls();
+  const { navigate } = useNavigation();
 
-  const getStatusText = () => {
-    if (status === 'stopped') return 'Standby - Ready to practice';
-    if (totalTimeMs > 0) return 'Practicing... Keep it up!';
-    return 'Listening for your guitar...';
-  };
+  const isStopped = status === 'stopped';
+  const isInterface = sourceKind === 'interface';
+  const SourceIcon = isInterface ? Cable : Mic;
+  const deviceId = activeDeviceId || settings.deviceId;
+  const deviceLabel =
+    devices.find((d) => d.deviceId === deviceId)?.label ??
+    (settings.deviceId ? 'Selected device' : 'System default input');
 
-  const isSessionActive = status !== 'stopped';
+  let state: TrackerState;
+  if (status === 'stopped') {
+    state = { label: 'Standby', tone: 'neutral', live: false };
+  } else if (status === 'error') {
+    state = { label: 'Unavailable', tone: 'red', live: false };
+  } else if (status === 'initializing') {
+    state = { label: 'Starting…', tone: 'neutral', live: false };
+  } else {
+    state = { label: isPlaying ? 'Playing' : 'Live', tone: 'green', live: true };
+  }
+
+  let statusText: string;
+  if (status === 'stopped') {
+    statusText = 'Press Start to count your practice time.';
+  } else if (status === 'error') {
+    statusText = 'Audio input unavailable';
+  } else if (status === 'initializing') {
+    statusText = 'Opening audio input…';
+  } else if (isPlaying) {
+    statusText = 'Counting while you play.';
+  } else {
+    statusText = isInterface ? 'Waiting for your guitar signal…' : 'Listening for your guitar…';
+  }
 
   return (
-    <div className={cn('w-full space-y-6', className)}>
-      {/* Header Section */}
-      <div className="flex flex-col md:flex-row items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold flex items-center gap-2">
-            <Mic
-              className={cn(
-                'w-6 h-6',
-                isSessionActive ? 'text-green-500 animate-pulse' : 'text-white/50'
-              )}
-            />
-            Practice Session
-          </h2>
-          <p className="text-white/50 text-sm">{getStatusText()}</p>
-        </div>
-
-        {/* Timer Display */}
-        <div className="flex items-center gap-3 bg-neutral-900/80 border border-white/10 px-5 py-2 rounded-2xl">
-          <Clock className="w-5 h-5 text-primary-500" />
-          <span className="text-2xl font-mono font-bold tracking-wider text-white">
-            {formatTime(totalTimeMs)}
-          </span>
-        </div>
-      </div>
-
-      {/* Visualizer Area */}
-      <div className="relative w-full h-64 md:h-80 bg-neutral-900/50 rounded-3xl overflow-hidden border border-white/5">
-        <AudioVisualizer audioStream={mediaStream} className="w-full h-full" />
-
-        {/* Overlay Status */}
-        <div className="absolute top-4 right-4 flex gap-2">
-          <div
-            className={cn(
-              'px-3 py-1 rounded-full text-xs font-medium border flex items-center gap-1.5 backdrop-blur-md',
-              isSessionActive
-                ? 'bg-green-500/20 border-green-500/30 text-green-400'
-                : 'bg-white/5 border-white/10 text-white/50'
-            )}
+    <Card padding="none" className={cn('overflow-hidden', className)}>
+      <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-4 p-6">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <h2 className="text-headline text-label">Practice time today</h2>
+            <Badge
+              tone={state.tone}
+              icon={
+                <span aria-hidden className={cn('size-1.5 rounded-full', DOT_COLOR[state.tone])} />
+              }
+            >
+              {state.label}
+            </Badge>
+          </div>
+          <p
+            className="mt-1.5 text-[44px] font-semibold leading-[48px] tracking-tight text-label tabular"
+            aria-live="off"
           >
-            <div
-              className={cn(
-                'w-1.5 h-1.5 rounded-full',
-                isSessionActive ? 'bg-green-500 animate-pulse' : 'bg-white/50'
-              )}
-            />
-            {isSessionActive ? 'Live' : 'Standby'}
-          </div>
-
-          <div className="px-3 py-1 rounded-full text-xs font-medium bg-white/5 border border-white/10 text-white/50 backdrop-blur-md">
-            {volumeDb} dB
-          </div>
-        </div>
-      </div>
-
-      {/* Controls Bar */}
-      <div className="w-full glass-dark p-4 rounded-2xl flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-full bg-white/5 flex items-center justify-center">
-            <Activity className="w-5 h-5 text-primary-400" />
-          </div>
-          <div>
-            <p className="text-sm font-medium text-white">Session Active</p>
-            <p className="text-xs text-white/40 font-mono">ID: {sessionId}</p>
-          </div>
+            {formatTime(dailyTotalTimeMs + totalTimeMs)}
+          </p>
+          <p className="mt-1 text-callout text-secondary">
+            <span className="tabular">This session {formatTime(totalTimeMs)}</span>
+            <span aria-hidden> · </span>
+            <span>{statusText}</span>
+          </p>
         </div>
 
-        {status === 'stopped' ? (
-          <button
-            onClick={() => {
-              void startSession();
-            }}
-            className="flex items-center gap-2 px-6 py-3 bg-primary-500/10 hover:bg-primary-500/20 text-primary-400 rounded-xl transition-all border border-primary-500/20 hover:border-primary-500/50 group"
+        {isStopped ? (
+          <MacButton
+            variant="prominent"
+            size="large"
+            icon={<Play aria-hidden className="fill-current" />}
+            onClick={startSession}
+            className="min-w-28"
           >
-            <PlayCircle className="w-5 h-5 group-hover:scale-110 transition-transform fill-current" />
-            <span className="font-medium">Start Practicing</span>
-          </button>
+            Start
+          </MacButton>
         ) : (
-          <button
-            onClick={() => void stopSession()}
-            className="flex items-center gap-2 px-6 py-3 bg-red-500/10 hover:bg-red-500/20 text-red-500 rounded-xl transition-all border border-red-500/20 hover:border-red-500/50 group"
+          <MacButton
+            size="large"
+            icon={<Square aria-hidden className="fill-current" />}
+            onClick={stopSession}
+            className="min-w-28"
           >
-            <StopCircle className="w-5 h-5 group-hover:scale-110 transition-transform fill-current" />
-            <span className="font-medium">Stop Practicing</span>
-          </button>
+            Stop
+          </MacButton>
         )}
       </div>
-    </div>
+
+      {(error || usingFallbackDevice) && (
+        <div
+          role="status"
+          className={cn(
+            'flex items-start gap-2 border-t border-separator px-6 py-2.5 text-callout',
+            error ? 'text-red-text' : 'text-secondary'
+          )}
+        >
+          <AlertTriangle
+            aria-hidden
+            className={cn('mt-px size-3.5 shrink-0', error ? 'text-red-text' : 'text-yellow')}
+          />
+          <span>
+            {error ??
+              'Your selected input device is not connected. Using the system default input.'}
+          </span>
+        </div>
+      )}
+
+      <div className="border-t border-separator bg-content-secondary px-6 py-3">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="flex min-w-0 max-w-[45%] items-center gap-2">
+            <SourceIcon aria-hidden className="size-4 shrink-0 text-secondary" strokeWidth={1.75} />
+            <span className="shrink-0 text-body text-label">
+              {isInterface ? 'Audio Interface' : 'Microphone'}
+            </span>
+            <span className="truncate text-callout text-secondary" title={deviceLabel}>
+              {deviceLabel}
+            </span>
+          </div>
+          <InputLevel />
+          <MacButton
+            variant="borderless"
+            size="small"
+            onClick={() => navigate({ name: 'settings' })}
+          >
+            Change Input
+          </MacButton>
+        </div>
+        <p className="mt-1 text-subheadline text-tertiary">
+          {isInterface
+            ? 'Time counts whenever your guitar signal is above the noise gate.'
+            : 'Sound recognition tells your guitar apart from other noise in the room.'}
+        </p>
+      </div>
+    </Card>
   );
 };

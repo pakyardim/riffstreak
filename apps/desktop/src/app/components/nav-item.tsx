@@ -5,20 +5,63 @@ interface NavItemProps {
   icon: React.ReactNode;
   label: string;
   active?: boolean;
+  /** Visual-only entry (feature not available yet). */
+  disabled?: boolean;
+  /** Icons only (labels become tooltips). */
+  compact?: boolean;
+  /** Keyboard shortcut shown in the tooltip, e.g. "⌘1". */
+  shortcut?: string;
+  onClick?: () => void;
 }
 
-export const NavItem: React.FC<NavItemProps> = ({ icon, label, active = false }) => (
-  <div
+function tooltipFor(
+  label: string,
+  compact: boolean,
+  disabled: boolean,
+  shortcut?: string
+): string | undefined {
+  if (disabled) {
+    return `${label} (not available yet)`;
+  }
+  if (shortcut) {
+    return `${label} (${shortcut})`;
+  }
+  return compact ? label : undefined;
+}
+
+/** macOS source-list row: 28 px, 6 px radius, accent-soft selection with an accent icon. */
+export const NavItem: React.FC<NavItemProps> = ({
+  icon,
+  label,
+  active = false,
+  disabled = false,
+  compact = false,
+  shortcut,
+  onClick,
+}) => (
+  <button
+    type="button"
+    onClick={onClick}
+    disabled={disabled}
+    title={tooltipFor(label, compact, disabled, shortcut)}
+    aria-label={compact ? label : undefined}
+    aria-current={active ? 'page' : undefined}
     className={cn(
-      'flex items-center gap-3 px-3 py-2.5 rounded-xl cursor-pointer transition-all duration-200 group',
-      active
-        ? 'bg-primary-500 text-white shadow-lg shadow-primary-500/20'
-        : 'text-white/60 hover:bg-white/5 hover:text-white'
+      'group flex h-7 w-full items-center gap-2 rounded-control px-2 text-left text-body transition-colors duration-150 ease-mac',
+      compact && 'justify-center px-0',
+      active ? 'bg-accent-soft text-label' : 'text-label hover:bg-fill-secondary active:bg-fill',
+      disabled && 'pointer-events-none opacity-40'
     )}
   >
-    <div className={cn('w-5 h-5', active ? 'text-white' : 'text-white/60 group-hover:text-white')}>
+    <span
+      aria-hidden
+      className={cn(
+        'grid size-4 shrink-0 place-items-center [&>svg]:size-4 [&>svg]:stroke-[1.75]',
+        active ? 'text-accent-text' : 'text-secondary'
+      )}
+    >
       {icon}
-    </div>
-    <span className="hidden lg:block font-medium">{label}</span>
-  </div>
+    </span>
+    {!compact && <span className={cn('truncate', active && 'font-medium')}>{label}</span>}
+  </button>
 );
