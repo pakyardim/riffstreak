@@ -18,10 +18,17 @@ export interface CoachQuip {
   line: string;
   /** A line from the film (vs. one of ours). */
   classic: boolean;
+  /** The scene's own GIF, shown instead of the mood's GIF. */
+  gifUrl?: string;
 }
 
 const RUSHING_OR_DRAGGING = 'Were you rushing or were you dragging?';
 const NOT_MY_TEMPO = 'Not quite my tempo.';
+
+/** GIFs of the exact scene a film line comes from (Giphy, official Peacock upload). */
+const LINE_GIFS: Record<string, string> = {
+  [NOT_MY_TEMPO]: 'https://media.giphy.com/media/QCvy9LbHI0BUsLoLpk/giphy.gif',
+};
 
 /** The film's lines, per mood. */
 const CLASSIC_LINES: Partial<Record<CoachMood, string[]>> = {
@@ -148,7 +155,8 @@ export function pickCoachQuip(report: MoodInput & Pick<SessionReport, 'startedAt
   const classics = CLASSIC_LINES[mood] ?? [];
   // About half the takes get a line from the film when the mood has one.
   if (classics.length > 0 && h % 2 === 0) {
-    return { mood, line: classics[(h >>> 1) % classics.length], classic: true };
+    const line = classics[(h >>> 1) % classics.length];
+    return { mood, line, classic: true, gifUrl: LINE_GIFS[line] };
   }
   const ours = OUR_LINES[mood];
   return { mood, line: ours[(h >>> 1) % ours.length], classic: false };

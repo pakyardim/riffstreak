@@ -20,7 +20,7 @@ import {
   Turtle,
   X,
 } from 'lucide-react';
-import { type CoachGifSlot, useCoachGifSrc } from './coach-media';
+import { type CoachGifSlot, useCoachGif } from './coach-media';
 import { pickCoachQuip, readCoachMuted, writeCoachMuted } from './coach-quips';
 import { summarizePasses } from './pass-stats';
 import {
@@ -168,7 +168,10 @@ const CoachQuipCard: React.FC<{ report: SessionReport }> = ({ report }) => {
   } else if (quip.mood === 'perfect') {
     slot = 'great';
   }
-  const gif = useCoachGifSrc(muted ? null : slot);
+  const slotGif = useCoachGif(muted ? null : slot);
+  // A film line shows its own scene, unless the user turned GIFs off for this slot.
+  const slotTurnedOff = slotGif.custom && slotGif.src == null;
+  const gif = quip.gifUrl && !slotTurnedOff ? quip.gifUrl : slotGif.src;
   const [gifFailed, setGifFailed] = useState(false);
   if (muted) {
     return null;
@@ -199,9 +202,6 @@ const CoachQuipCard: React.FC<{ report: SessionReport }> = ({ report }) => {
           <blockquote className={`text-label ${quoteClass}`}>
             {quip.classic ? `“${quip.line}”` : quip.line}
           </blockquote>
-          {quip.classic ? (
-            <figcaption className="mt-0.5 text-subheadline text-secondary">— Fletcher</figcaption>
-          ) : null}
         </div>
       </div>
       <button

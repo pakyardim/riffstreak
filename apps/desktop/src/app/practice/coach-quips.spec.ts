@@ -73,4 +73,21 @@ describe('coach quips', () => {
     expect(coachLines('both')).toContain('Were you rushing or were you dragging?');
     expect(coachLines('out-of-tune').some((l) => l.includes('Mars Bar'))).toBe(true);
   });
+
+  it('pairs "Not quite my tempo." with its scene', () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 40; i++) {
+      const q = pickCoachQuip({
+        ...take(70, 5, 45),
+        startedAt: `2026-11-26T18:00:${String(i).padStart(2, '0')}.000Z`,
+      });
+      if (q.line === 'Not quite my tempo.') {
+        expect(q.gifUrl).toContain('QCvy9LbHI0BUsLoLpk');
+        seen.add(q.line);
+      } else {
+        expect(q.gifUrl).toBeUndefined();
+      }
+    }
+    expect(seen.size).toBe(1);
+  });
 });
