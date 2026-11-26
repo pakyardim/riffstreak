@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { type Prisma, PrismaService } from '@riffstreak/db-main';
 
 import { cleanDbJson } from '../common/db-text';
@@ -71,6 +71,18 @@ export class AttemptsService {
           select: ATTEMPT_SUMMARY_SELECT,
         });
     return rows.map((row) => toAttemptDto(row));
+  }
+
+  /** One attempt of a song, with its full report (history: reopen an old session report). */
+  async get(songId: string, attemptId: string): Promise<AttemptDto> {
+    const row = await this.prisma.songAttempt.findFirst({
+      where: { id: attemptId, songId },
+      select: ATTEMPT_FULL_SELECT,
+    });
+    if (!row) {
+      throw new NotFoundException(`Attempt ${attemptId} not found`);
+    }
+    return toAttemptDto(row);
   }
 
   private async assertSongExists(songId: string): Promise<void> {

@@ -12,6 +12,7 @@ export interface PrismaMock {
   };
   songAttempt: {
     findMany: jest.Mock;
+    findFirst: jest.Mock;
     groupBy: jest.Mock;
     create: jest.Mock;
     count: jest.Mock;
@@ -35,6 +36,7 @@ export function createPrismaMock(): PrismaMock {
     },
     songAttempt: {
       findMany: jest.fn(),
+      findFirst: jest.fn(),
       groupBy: jest.fn(),
       create: jest.fn(),
       count: jest.fn(),

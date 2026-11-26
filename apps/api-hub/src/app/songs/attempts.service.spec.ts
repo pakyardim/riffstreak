@@ -154,4 +154,23 @@ describe('AttemptsService', () => {
       expect(prisma.songAttempt.findMany).not.toHaveBeenCalled();
     });
   });
+
+  describe('get', () => {
+    it('returns one attempt of the song with its report', async () => {
+      prisma.songAttempt.findFirst.mockResolvedValue(attemptRow({ report: REPORT }));
+
+      const attempt = await service.get('song-1', 'attempt-1');
+
+      expect(prisma.songAttempt.findFirst).toHaveBeenCalledWith({
+        where: { id: 'attempt-1', songId: 'song-1' },
+        select: ATTEMPT_FULL_SELECT,
+      });
+      expect(attempt.report).toEqual(REPORT);
+    });
+
+    it('throws 404 for an unknown attempt or one of another song', async () => {
+      prisma.songAttempt.findFirst.mockResolvedValue(null);
+      await expect(service.get('song-1', 'nope')).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
 });

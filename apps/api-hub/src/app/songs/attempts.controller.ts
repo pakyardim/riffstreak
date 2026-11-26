@@ -24,4 +24,13 @@ export class AttemptsController {
   ): Promise<AttemptDto[]> {
     return this.attemptsService.list(songId, query);
   }
+
+  /** GET /api/songs/:songId/attempts/:attemptId (with the full report). */
+  @Get(':attemptId')
+  async get(
+    @Param('songId') songId: string,
+    @Param('attemptId') attemptId: string
+  ): Promise<AttemptDto> {
+    return this.attemptsService.get(songId, attemptId);
+  }
 }
