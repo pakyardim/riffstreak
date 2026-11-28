@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "logic-mcp": { "command": "node", "args": ["dist/server.js"] }
+  }
+}

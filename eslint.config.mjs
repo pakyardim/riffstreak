@@ -27,6 +27,8 @@ export default [
       '**/*.config.mjs',
       '**/jest.config.ts',
       '**/vite.config.ts',
+      // Standalone tool with its own tsconfig (see logic-mcp/README.md)
+      'logic-mcp/**',
       // Prisma generated files
       '**/prisma/migrations',
       '**/@prisma/client',

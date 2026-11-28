@@ -1,0 +1,10 @@
+{
+  "id": "sx-sst57",
+  "name": "SX SST57",
+  "strings": 6,
+  "pickups": "3 single coils (Strat style)",
+  "pickup_type": "passive",
+  "controls": "5-way pickup selector (bridge / bridge+middle / middle / middle+neck / neck), master volume, tone 1 (neck), tone 2 (middle)",
+  "default_tuning": "6-e-std",
+  "notes": "Strat-style single coils: lower output and some hum. Raise Gojira input gain or use the OD pedal as a boost for high-gain parts; set the gate after checking the hum level."
+}

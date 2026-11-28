@@ -1,0 +1,28 @@
+{
+  "name": "logic-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MCP server that builds Logic Pro guitar channel strips (Archetype Gojira X + Logic plug-ins) for a song",
+  "bin": {
+    "logic-mcp": "dist/server.js",
+    "gitar-tonu": "dist/app.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "test": "node --test dist/test/*.test.js",
+    "app": "node dist/app.js --open"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}
