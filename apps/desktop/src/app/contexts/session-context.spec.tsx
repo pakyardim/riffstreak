@@ -26,6 +26,11 @@ import { PracticeSessionHero } from '../components/practice-session-hero';
 import { NavigationProvider } from '../navigation';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+// These tests drive the server data mode (api-hub over fetch, YAMNet over `invoke`).
+vi.mock('../api/data-mode', () => ({
+  DATA_MODE: 'server',
+  API_BASE_URL: 'http://localhost:3000/api',
+}));
 
 const actEnv = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 const SESSIONS_URL = 'http://localhost:3000/api/practice-sessions';

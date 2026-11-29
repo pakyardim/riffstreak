@@ -25,13 +25,15 @@ import {
   GUITAR_CONFIDENCE_THRESHOLD,
   INTERFACE_GATE_DB,
   localDayKey,
+  looksLikeGuitar,
   MIC_ACTIVITY_THRESHOLD_DB,
   PLAYING_INDICATOR_MS,
   shouldEndSession,
   YAMNET_SAMPLE_RATE,
   YAMNET_WINDOW_SAMPLES,
 } from './practice-tracker';
-import { API_BASE_URL } from '../api/songs-api';
+import { DATA_MODE } from '../api/data-mode';
+import { dataBackend } from '../api/songs-api';
 import { useAudioInputControls } from '../audio/audio-input-context';
 import {
   LinearResampler,
@@ -87,7 +89,8 @@ const RETRY_INTERVAL_MS = 60_000;
 export const CHECKPOINT_INTERVAL_MS = 5_000;
 const MAX_YAMNET_IN_FLIGHT = 2;
 const ERROR_LOG_INTERVAL_MS = 30_000;
-const SESSIONS_URL = `${API_BASE_URL}/practice-sessions`;
+/** YAMNet (apps/api-ml) runs next to api-hub; the local build checks for a clear pitch instead. */
+const USE_YAMNET = DATA_MODE === 'server';
 
 function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -98,8 +101,9 @@ const SessionContext = createContext<SessionContextType | undefined>(undefined);
 /**
  * Practice-time tracker. Listens to the shared audio input continuously and counts the time you
  * play guitar:
- * - microphone: ~0.5 s windows above -50 dBFS are classified by YAMNet (Tauri command
- *   `stream_audio_chunk`, 44.1 kHz float32);
+ * - microphone: ~0.5 s windows above -50 dBFS are classified by YAMNet (server data mode: Tauri
+ *   command `stream_audio_chunk`, 44.1 kHz float32) or by a pitch-clarity check (local data
+ *   mode, `looksLikeGuitar`);
  * - interface (DI): windows above the noise gate count as playing (no classifier needed).
  * Pauses up to 15 s count; 15 s without detected playing ends the session and saves it.
  *
@@ -125,7 +129,9 @@ export const SessionProvider: React.FC<{ children: ReactNode }> = ({ children })
   } = useAudioInputControls();
   const sourceKind = settings.sourceKind;
 
-  const [outbox] = useState(() => new PracticeSessionOutbox({ url: SESSIONS_URL }));
+  const [outbox] = useState(() => new PracticeSessionOutbox({
+        send: (payload, opts) => dataBackend().practiceSessions.save(payload, opts),
+      }));
   const [trackerEnabled, setTrackerEnabled] = useState(true);
   const [activity, setActivity] = useState<'listening' | 'sending'>('listening');
   const [totalTimeMs, setTotalTimeMs] = useState(0);
@@ -187,10 +193,8 @@ export const SessionProvider: React.FC<{ children: ReactNode }> = ({ children })
         state.again = false;
         const day = localDayKey();
         try {
-          const res = await fetch(
-            `${SESSIONS_URL}/today?tzOffsetMinutes=${new Date().getTimezoneOffset()}&includeSessionIds=true`
-          );
-          const parsed = res.ok ? parseServerDailyTotal(await res.json(), day) : null;
+          const total = await dataBackend().practiceSessions.today(new Date().getTimezoneOffset());
+          const parsed = parseServerDailyTotal(total, day);
           if (parsed) {
             serverDailyRef.current = parsed;
             dailyStaleRef.current = false;
@@ -433,6 +437,14 @@ export const SessionProvider: React.FC<{ children: ReactNode }> = ({ children })
     };
 
     const classify = (chunk: Float32Array): void => {
+      if (!USE_YAMNET) {
+        if (looksLikeGuitar(chunk, YAMNET_SAMPLE_RATE)) {
+          const now = Date.now();
+          lastPlayingRef.current = now;
+          lastActiveAudioRef.current = now;
+        }
+        return;
+      }
       if (!inTauri || inFlightRef.current >= MAX_YAMNET_IN_FLIGHT) {
         return;
       }
