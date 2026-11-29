@@ -1,10 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "riffstreak",
+  "productName": "RiffStreak",
+  "mainBinaryName": "RiffStreak",
   "version": "0.1.0",
-  "identifier": "com.tauri.dev",
+  "identifier": "com.pakyardim.riffstreak",
   "build": {
-    "frontendDist": "../../dist/apps/desktop",
+    "frontendDist": "../../../dist/apps/desktop",
     "devUrl": "http://localhost:4200",
     "beforeDevCommand": "pnpm dev:frontend",
     "beforeBuildCommand": "pnpm nx run desktop:build"
