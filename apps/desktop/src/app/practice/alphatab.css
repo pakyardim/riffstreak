@@ -17,6 +17,14 @@
   --rs-note-bad: var(--rs-red);
 }
 
+/*
+ * alphaTab gives its cursor / selection layer `z-index: 1000`. The scroller is its own stacking
+ * context so that layer stays inside the tab and never paints over sheets, popovers or pills.
+ */
+.rs-alphatab {
+  isolation: isolate;
+}
+
 /* Current bar: a quiet tint. */
 .rs-alphatab .at-cursor-bar {
   background: color-mix(in srgb, var(--rs-accent) 7%, transparent);

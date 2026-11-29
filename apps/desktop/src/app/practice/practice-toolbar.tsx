@@ -21,10 +21,14 @@ import {
   RotateCcw,
   Square,
   Timer,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
   BACKING_LABELS,
+  BACKING_VOLUME_STEP,
+  clampBackingVolume,
   clampSpeed,
   hasTablature,
   isSpeedLocked,
@@ -153,6 +157,13 @@ const PracticeToolbarImpl: React.FC<PracticeToolbarProps> = ({
     metronomeLabel = 'Metronome (always on with “Metronome Only” backing)';
   }
   const countInDisabled = free ? active || !settings.metronome : active;
+
+  // Listening always plays the full mix, so the volume stays adjustable then.
+  const backingSilent = !listening && (free || settings.backing === 'none');
+  const backingVolumePct = Math.round(settings.backingVolume * 100);
+  const backingVolumeTitle = backingSilent
+    ? 'No song plays with this backing'
+    : 'Song volume (the metronome keeps its own level)';
 
   const speedSlider = (
     <Slider
@@ -313,6 +324,25 @@ const PracticeToolbarImpl: React.FC<PracticeToolbarProps> = ({
             options={BACKING_ORDER.map((b) => ({ value: b, label: BACKING_LABELS[b] }))}
             className="w-[136px]"
           />
+          <span className="flex items-center gap-1.5" title={backingVolumeTitle}>
+            {settings.backingVolume === 0 ? (
+              <VolumeX aria-hidden className="size-3.5 shrink-0 text-secondary" />
+            ) : (
+              <Volume2 aria-hidden className="size-3.5 shrink-0 text-secondary" />
+            )}
+            <Slider
+              aria-label="Backing volume"
+              aria-valuetext={`${backingVolumePct} percent`}
+              min={0}
+              max={100}
+              step={BACKING_VOLUME_STEP * 100}
+              value={backingVolumePct}
+              disabled={backingSilent}
+              onChange={(v) => onChange({ backingVolume: clampBackingVolume(v / 100) })}
+              className="w-20"
+            />
+            <span className="tabular w-9 text-callout text-secondary">{backingVolumePct}%</span>
+          </span>
         </div>
 
         <div className="flex items-center gap-2" title={speedTitle}>

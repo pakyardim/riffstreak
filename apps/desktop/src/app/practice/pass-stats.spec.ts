@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { summarizePasses } from './pass-stats';
+import { resultsForPass, summarizePasses } from './pass-stats';
 import type { NoteResult, NoteVerdict } from '@riffstreak/practice-engine';
 
 function r(pass: number, verdict: NoteVerdict, offset: number | null = 10): NoteResult {
@@ -45,5 +45,22 @@ describe('summarizePasses', () => {
   it('averages the absolute timing offset of played notes', () => {
     const { passes } = summarizePasses([r(0, 'hit', -20), r(0, 'hit', 40), r(0, 'missed')]);
     expect(passes[0].meanAbsOffsetMs).toBe(30);
+  });
+});
+
+describe('resultsForPass', () => {
+  it('keeps only the chosen pass, keyed by beat', () => {
+    const at = (beatId: number, p: number, verdict: NoteVerdict): NoteResult => ({
+      ...r(p, verdict),
+      beatId,
+    });
+    const map = resultsForPass(
+      [at(1, 0, 'missed'), at(2, 0, 'hit'), at(1, 1, 'hit'), at(2, 1, 'wrong-pitch')],
+      0
+    );
+    expect([...map.keys()]).toEqual([1, 2]);
+    expect(map.get(1)?.verdict).toBe('missed');
+    expect(map.get(2)?.verdict).toBe('hit');
+    expect(resultsForPass([at(1, 0, 'hit')], 3).size).toBe(0);
   });
 });
