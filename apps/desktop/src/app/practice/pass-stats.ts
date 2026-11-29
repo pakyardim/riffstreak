@@ -25,6 +25,20 @@ export interface PassSummary {
 /** A pass with fewer than this share of a full pass's notes was cut short. */
 const COMPLETE_SHARE = 0.9;
 
+/** beatId -> result of one loop pass (a repeated beat inside the pass: the later result wins). */
+export function resultsForPass(
+  results: readonly NoteResult[],
+  pass: number
+): Map<number, NoteResult> {
+  const map = new Map<number, NoteResult>();
+  for (const r of results) {
+    if (r.pass === pass) {
+      map.set(r.beatId, r);
+    }
+  }
+  return map;
+}
+
 export function summarizePasses(results: readonly NoteResult[]): PassSummary {
   const byPass = new Map<number, NoteResult[]>();
   for (const r of results) {

@@ -61,6 +61,7 @@ export interface SongPracticeSettings {
   metronome?: boolean;
   countIn?: boolean;
   backing?: 'full' | 'mute-mine' | 'mine-only' | 'none';
+  backingVolume?: number;
   loopBars?: [number, number] | null;
   loopEnabled?: boolean;
 }

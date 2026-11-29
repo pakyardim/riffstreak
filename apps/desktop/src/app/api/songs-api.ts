@@ -16,6 +16,8 @@ export interface SongPracticeSettings {
   metronome?: boolean;
   countIn?: boolean;
   backing?: BackingMode;
+  /** Gain of the song's tracks (0..1); the metronome is not affected. */
+  backingVolume?: number;
   /** Inclusive score bar index range of the last loop, null = whole song. */
   loopBars?: [number, number] | null;
   loopEnabled?: boolean;

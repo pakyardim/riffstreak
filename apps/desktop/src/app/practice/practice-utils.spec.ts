@@ -216,6 +216,16 @@ describe('tracks and settings', () => {
     expect(sameSettings(s, { ...s })).toBe(true);
     expect(sameSettings({ ...s, loopBars: [1, 2] }, { ...s, loopBars: [1, 2] })).toBe(true);
     expect(sameSettings({ ...s, loopBars: [1, 2] }, { ...s, loopBars: [1, 3] })).toBe(false);
+    expect(sameSettings(s, { ...s, backingVolume: 0.5 })).toBe(false);
+  });
+
+  it('defaults the backing volume to full and repairs bad saved values', () => {
+    const tracks = summary([track({ index: 0 })]);
+    expect(resolvePracticeSettings(null, tracks).backingVolume).toBe(1);
+    expect(resolvePracticeSettings({ backingVolume: 0.4 }, tracks).backingVolume).toBe(0.4);
+    expect(resolvePracticeSettings({ backingVolume: 7 }, tracks).backingVolume).toBe(1);
+    expect(resolvePracticeSettings({ backingVolume: -1 }, tracks).backingVolume).toBe(0);
+    expect(resolvePracticeSettings({ backingVolume: NaN }, tracks).backingVolume).toBe(1);
   });
 });
 

@@ -13,6 +13,8 @@ export interface AlphaTabPlaybackConfig {
   midiVersion: number;
   trackIndex: number;
   backing: BackingMode;
+  /** Gain of the song's tracks, 0..1 (default 1). The metronome is not affected. */
+  backingVolume?: number;
   metronome: boolean;
   countIn: boolean;
   speed: number;
@@ -33,7 +35,8 @@ export function applyBacking(
   api: AlphaTabApi,
   score: alphaTab.model.Score,
   backing: BackingMode,
-  myTrack: number
+  myTrack: number,
+  volume = 1
 ): void {
   const tracks = score.tracks;
   if (tracks.length === 0) {
@@ -47,7 +50,7 @@ export function applyBacking(
   const byIndex = (indexes: number[]): alphaTab.model.Track[] =>
     tracks.filter((t) => indexes.includes(t.index));
   api.changeTrackSolo(tracks, false);
-  api.changeTrackVolume(tracks, 1);
+  api.changeTrackVolume(tracks, volume);
   const mute = byIndex(plan.mute);
   const unmute = byIndex(plan.unmute);
   if (unmute.length > 0) {
@@ -70,6 +73,7 @@ export function useAlphaTabPlayback(cfg: AlphaTabPlaybackConfig): void {
     midiVersion,
     trackIndex,
     backing,
+    backingVolume = 1,
     metronome,
     countIn,
     speed,
@@ -98,9 +102,9 @@ export function useAlphaTabPlayback(cfg: AlphaTabPlaybackConfig): void {
 
   useEffect(() => {
     if (api && score) {
-      applyBacking(api, score, backing, trackIndex);
+      applyBacking(api, score, backing, trackIndex, backingVolume);
     }
-  }, [api, score, backing, trackIndex, midiVersion, playerReady]);
+  }, [api, score, backing, backingVolume, trackIndex, midiVersion, playerReady]);
 
   useEffect(() => {
     if (!api?.tickCache) {

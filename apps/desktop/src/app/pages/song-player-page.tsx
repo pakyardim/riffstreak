@@ -26,6 +26,8 @@ import { useNavigation } from '../navigation';
 import { AlphaTabView } from '../practice/alphatab-view';
 import { LiveHud } from '../practice/live-hud';
 import { NoteOverlay } from '../practice/note-overlay';
+import { PassReviewBar } from '../practice/pass-review-bar';
+import { resultsForPass, summarizePasses } from '../practice/pass-stats';
 import { PracticeToolbar } from '../practice/practice-toolbar';
 import {
   allowedSettingsPatch,
@@ -343,6 +345,7 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
     midiVersion,
     trackIndex: settings.trackIndex,
     backing: playback.backing,
+    backingVolume: settings.backingVolume,
     metronome: playback.metronome,
     countIn: settings.countIn && !listening,
     speed: settings.speed,
@@ -553,17 +556,60 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
   const followerBeatId =
     settings.mode === 'free' && session.isActive ? (session.followerEvent?.beatId ?? null) : null;
   const { resultsByBeat, resultsVersion } = session;
+
+  // Loop takes: one pass of the report shown on the tab (the report is hidden meanwhile).
+  const report = session.report;
+  const [reviewPass, setReviewPass] = useState<number | null>(null);
+  useEffect(() => setReviewPass(null), [report]);
+  const reviewPasses = useMemo(
+    () => (report ? summarizePasses(report.results).passes : []),
+    [report]
+  );
+  const reviewResults = useMemo(
+    () =>
+      report && reviewPass != null ? report.results.filter((r) => r.pass === reviewPass) : null,
+    [report, reviewPass]
+  );
+  const reviewByBeat = useMemo(
+    () => (report && reviewPass != null ? resultsForPass(report.results, reviewPass) : null),
+    [report, reviewPass]
+  );
+  const reviewing = reviewByBeat != null && active;
+  useEffect(() => {
+    if (!reviewing || reviewPass == null) {
+      return undefined;
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) {
+        return;
+      }
+      const at = reviewPasses.findIndex((p) => p.pass === reviewPass);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setReviewPass(null);
+      } else if (e.key === 'ArrowLeft' && at > 0) {
+        e.preventDefault();
+        setReviewPass(reviewPasses[at - 1].pass);
+      } else if (e.key === 'ArrowRight' && at >= 0 && at < reviewPasses.length - 1) {
+        e.preventDefault();
+        setReviewPass(reviewPasses[at + 1].pass);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [reviewing, reviewPass, reviewPasses]);
+
   const overlay = useMemo(
     () => (
       <NoteOverlay
         api={api}
         score={score}
-        resultsByBeat={resultsByBeat}
+        resultsByBeat={reviewByBeat ?? resultsByBeat}
         resultsVersion={resultsVersion}
         followerBeatId={followerBeatId}
       />
     ),
-    [api, score, resultsByBeat, resultsVersion, followerBeatId]
+    [api, score, reviewByBeat, resultsByBeat, resultsVersion, followerBeatId]
   );
 
   let startBlockedReason: string | null = null;
@@ -683,6 +729,16 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
         </NoticeBar>
       ) : null}
 
+      {reviewing && reviewPass != null && reviewResults ? (
+        <PassReviewBar
+          passes={reviewPasses}
+          pass={reviewPass}
+          results={reviewResults}
+          onPassChange={setReviewPass}
+          onBack={() => setReviewPass(null)}
+        />
+      ) : null}
+
       <div className="flex min-h-0 flex-1">
         <section className="relative min-h-0 min-w-0 flex-1" aria-label={`${trackName} tablature`}>
           <AlphaTabView
@@ -728,7 +784,7 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
         ) : null}
       </div>
 
-      {session.report && active ? (
+      {session.report && active && !reviewing ? (
         <SessionReportPanel
           report={session.report}
           songId={song.id}
@@ -740,6 +796,7 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
           onTryAgain={restartSession}
           onClose={dismissReport}
           onPractice={onPractice}
+          onReviewPass={reviewPasses.length > 1 ? setReviewPass : undefined}
           onCalibrate={openSettings}
         />
       ) : null}

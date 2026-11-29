@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { MacButton, ProgressRing, Sheet } from '@riffstreak/ui-shared';
 import {
   Activity,
+  ChevronRight,
   CircleCheck,
   CircleX,
   Clock,
@@ -62,6 +63,8 @@ export interface SessionReportProps {
   onTryAgain: () => void;
   /** Close without saving (Esc). */
   onClose: () => void;
+  /** Loop sessions: show the notes of one pass on the tab (the report is hidden meanwhile). */
+  onReviewPass?: (pass: number) => void;
   /** Loop a section and/or change the speed, then close the report. */
   onPractice: (target: PracticeTarget) => void;
   onCalibrate?: () => void;
@@ -222,7 +225,10 @@ const CoachQuipCard: React.FC<{ report: SessionReport }> = ({ report }) => {
 };
 
 /** Loop sessions: how each time through the section went, best pass highlighted. */
-const LoopPasses: React.FC<{ report: SessionReport }> = ({ report }) => {
+const LoopPasses: React.FC<{ report: SessionReport; onReviewPass?: (pass: number) => void }> = ({
+  report,
+  onReviewPass,
+}) => {
   const { passes, best } = useMemo(() => summarizePasses(report.results), [report.results]);
   if (passes.length < 2) {
     return null;
@@ -246,36 +252,50 @@ const LoopPasses: React.FC<{ report: SessionReport }> = ({ report }) => {
           const isBest = best?.pass === p.pass;
           const pct = Math.round(p.accuracyPct);
           return (
-            <li key={p.pass} className="flex items-center gap-3 text-callout">
-              <span className="tabular w-14 shrink-0 text-secondary">Pass {p.pass + 1}</span>
-              <span className="relative h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-fill">
-                <span
-                  className="absolute inset-y-0 left-0 rounded-full"
-                  style={{
-                    width: `${Math.max(2, pct)}%`,
-                    background: isBest ? 'var(--rs-green)' : heatColor(p.accuracyPct),
-                    opacity: p.complete ? 1 : 0.45,
-                  }}
-                />
-              </span>
-              <span className="tabular w-10 shrink-0 text-right font-medium text-label">
-                {pct}%
-              </span>
-              <span className="tabular w-16 shrink-0 text-right text-subheadline text-tertiary">
-                {p.meanAbsOffsetMs != null ? `±${Math.round(p.meanAbsOffsetMs)} ms` : '—'}
-              </span>
-              <span className="w-16 shrink-0 text-subheadline">
-                {isBest ? (
-                  <span className="flex items-center gap-1 font-medium text-green">
-                    <Trophy className="size-3.5" aria-hidden /> Best
-                  </span>
-                ) : null}
-                {!p.complete ? <span className="text-tertiary">partial</span> : null}
-              </span>
+            <li key={p.pass}>
+              <button
+                type="button"
+                disabled={!onReviewPass}
+                onClick={() => onReviewPass?.(p.pass)}
+                title={onReviewPass ? `Show pass ${p.pass + 1} on the tab` : undefined}
+                className="-mx-1.5 flex w-[calc(100%+12px)] items-center gap-3 rounded-[5px] px-1.5 py-0.5 text-left text-callout enabled:hover:bg-fill-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <span className="tabular w-14 shrink-0 text-secondary">Pass {p.pass + 1}</span>
+                <span className="relative h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-fill">
+                  <span
+                    className="absolute inset-y-0 left-0 rounded-full"
+                    style={{
+                      width: `${Math.max(2, pct)}%`,
+                      background: isBest ? 'var(--rs-green)' : heatColor(p.accuracyPct),
+                      opacity: p.complete ? 1 : 0.45,
+                    }}
+                  />
+                </span>
+                <span className="tabular w-10 shrink-0 text-right font-medium text-label">
+                  {pct}%
+                </span>
+                <span className="tabular w-16 shrink-0 text-right text-subheadline text-tertiary">
+                  {p.meanAbsOffsetMs != null ? `±${Math.round(p.meanAbsOffsetMs)} ms` : '—'}
+                </span>
+                <span className="w-16 shrink-0 text-subheadline">
+                  {isBest ? (
+                    <span className="flex items-center gap-1 font-medium text-green">
+                      <Trophy className="size-3.5" aria-hidden /> Best
+                    </span>
+                  ) : null}
+                  {!p.complete ? <span className="text-tertiary">partial</span> : null}
+                </span>
+                <ChevronRight aria-hidden className="size-3.5 shrink-0 text-tertiary" />
+              </button>
             </li>
           );
         })}
       </ol>
+      {onReviewPass ? (
+        <p className="mt-1.5 px-0.5 text-subheadline text-tertiary">
+          Click a pass to see which notes you got right on the tab.
+        </p>
+      ) : null}
     </section>
   );
 };
@@ -298,6 +318,7 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
   onTryAgain,
   onClose,
   onPractice,
+  onReviewPass,
   onCalibrate,
 }) => {
   const [history, setHistory] = useState<AttemptDto[] | null>(null);
@@ -438,7 +459,7 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
           </div>
         </div>
 
-        <LoopPasses report={report} />
+        <LoopPasses report={report} onReviewPass={onReviewPass} />
 
         {/* Timing */}
         <section>

@@ -205,12 +205,25 @@ export interface ResolvedPracticeSettings {
   metronome: boolean;
   countIn: boolean;
   backing: BackingMode;
+  /** Gain of the song's tracks, 0..1 (the metronome keeps its own level). */
+  backingVolume: number;
   /** Inclusive score bar index range, null = whole song. */
   loopBars: [number, number] | null;
   loopEnabled: boolean;
 }
 
 const BACKING_MODES: readonly BackingMode[] = ['full', 'mute-mine', 'mine-only', 'none'];
+
+export const BACKING_VOLUME_STEP = 0.05;
+
+/** Backing volume in 0..1, rounded to the slider step; anything unusable becomes full volume. */
+export function clampBackingVolume(v: number | undefined | null): number {
+  if (v == null || !Number.isFinite(v)) {
+    return 1;
+  }
+  const stepped = Math.round(v / BACKING_VOLUME_STEP) * BACKING_VOLUME_STEP;
+  return Math.min(1, Math.max(0, Math.round(stepped * 100) / 100));
+}
 
 /** The track has string tuning, so it can be drawn as tablature. */
 export function hasTablature(t: Pick<TrackSummary, 'stringCount' | 'tuning'>): boolean {
@@ -308,6 +321,7 @@ export function resolvePracticeSettings(
     metronome: s.metronome ?? singleTrack,
     countIn: s.countIn ?? true,
     backing: s.backing && BACKING_MODES.includes(s.backing) ? s.backing : 'mute-mine',
+    backingVolume: clampBackingVolume(s.backingVolume),
     loopBars: normalizeBarRange(s.loopBars, summary.barCount),
     loopEnabled: s.loopEnabled ?? false,
   };
@@ -321,6 +335,7 @@ export function toSongPracticeSettings(r: ResolvedPracticeSettings): SongPractic
     metronome: r.metronome,
     countIn: r.countIn,
     backing: r.backing,
+    backingVolume: r.backingVolume,
     loopBars: r.loopBars,
     loopEnabled: r.loopEnabled,
   };
@@ -397,6 +412,7 @@ export function sameSettings(a: ResolvedPracticeSettings, b: ResolvedPracticeSet
     a.metronome === b.metronome &&
     a.countIn === b.countIn &&
     a.backing === b.backing &&
+    a.backingVolume === b.backingVolume &&
     a.loopEnabled === b.loopEnabled &&
     sameBarRange(a.loopBars, b.loopBars)
   );
