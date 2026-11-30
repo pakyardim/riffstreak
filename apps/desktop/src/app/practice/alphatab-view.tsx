@@ -44,6 +44,43 @@ function assetUrl(path: string): string {
 }
 
 /**
+ * Continuous vertical scrolling that keeps the active system (line) in the second row: the
+ * view is scrolled to the top of the previous system, so the line just played stays visible
+ * above the one being played. The first system has no predecessor and stays at the top.
+ */
+function createSecondRowScrollHandler(api: AlphaTabApi): alphaTab.IScrollHandler {
+  let lastSystem: alphaTab.rendering.StaffSystemBounds | null = null;
+
+  const scrollTo = (beat: alphaTab.rendering.BeatBounds, force: boolean) => {
+    const system = beat.barBounds.masterBarBounds.staffSystemBounds;
+    if (!system || (system === lastSystem && !force)) {
+      return;
+    }
+    lastSystem = system;
+    const systems = system.boundsLookup.staffSystems;
+    const anchor = system.index > 0 ? (systems[system.index - 1] ?? system) : system;
+    const ui = api.uiFacade;
+    const scroll = ui.getScrollContainer();
+    const elementOffset = ui.getOffset(scroll, api.container);
+    const y = anchor.realBounds.y + api.settings.player.scrollOffsetY;
+    ui.scrollToY(scroll, elementOffset.y + y, api.settings.player.scrollSpeed);
+  };
+
+  return {
+    forceScrollTo(beat) {
+      scrollTo(beat, true);
+      lastSystem = null;
+    },
+    onBeatCursorUpdating(startBeat) {
+      scrollTo(startBeat, false);
+    },
+    [Symbol.dispose]() {
+      lastSystem = null;
+    },
+  };
+}
+
+/**
  * React wrapper around `alphaTab.AlphaTabApi`: renders one track as tablature with rhythm
  * on a light "paper" sheet and owns the synthesizer (backing tracks, metronome, count-in,
  * speed, looping). The api is handed to the parent through `onApiChange` and destroyed on unmount.
@@ -117,6 +154,7 @@ const AlphaTabViewImpl: React.FC<AlphaTabViewProps> = ({
         scrollOffsetY: -32,
       },
     });
+    instance.customScrollHandler = createSecondRowScrollHandler(instance);
 
     const unsubscribe: Array<() => void> = [
       instance.renderStarted.on(() => setRendering(true)),
