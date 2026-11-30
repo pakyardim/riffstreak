@@ -1,5 +1,6 @@
 /**
- * Durable delivery of practice-time sessions to api-hub (`POST /practice-sessions`).
+ * Durable delivery of practice-time sessions to the data backend (`DataBackend.practiceSessions.save`:
+ * api-hub `POST /practice-sessions`, or the local database).
  *
  * - A finished session is put in a small queue persisted in localStorage before it is sent. It
  *   leaves the queue only when the API stored it (201), already had it (200: the POST is
@@ -13,17 +14,23 @@
  * - The running session is checkpointed (id + duration so far). When the app is quit, reloaded or
  *   crashes without running its exit handlers, the next start turns that checkpoint into a queued
  *   session, so at most one checkpoint interval of practice is lost.
- * - On exit (pagehide / beforeunload) the queue is sent with `fetch(..., { keepalive: true })`,
- *   which may outlive the page; whatever does not make it is still queued for the next start.
+ * - On exit (pagehide / beforeunload) the queue is sent with `keepalive` (for HTTP:
+ *   `fetch(..., { keepalive: true })`, which may outlive the page); whatever does not make it is
+ *   still queued for the next start.
  */
 
-/** Body of `POST /practice-sessions` (CreatePracticeSessionDto). */
-export interface PracticeSessionPayload {
-  sessionId: string;
-  durationSeconds: number;
-  /** ISO timestamp. */
-  endedAt: string;
-}
+import type { PracticeSessionPayload } from '../api/api-types';
+
+export type { PracticeSessionPayload };
+
+/**
+ * Stores one session. Resolves to an HTTP-like status (2xx / 409 saved, other 4xx rejected,
+ * 5xx retried); rejects when the store cannot be reached.
+ */
+export type SendPracticeSession = (
+  payload: PracticeSessionPayload,
+  opts: { keepalive: boolean }
+) => Promise<number>;
 
 export interface QueuedPracticeSession extends PracticeSessionPayload {
   /** 5xx answers received so far. */
@@ -147,18 +154,14 @@ function toPayload(item: PracticeSessionPayload): PracticeSessionPayload {
 }
 
 export interface PracticeSessionOutboxOptions {
-  /** `.../api/practice-sessions`. */
-  url: string;
+  send: SendPracticeSession;
   /** Defaults to localStorage; null keeps everything in memory only. */
   storage?: KeyValueStorage | null;
-  /** Defaults to the global fetch (looked up per request). */
-  fetch?: typeof fetch;
 }
 
 export class PracticeSessionOutbox {
-  private readonly url: string;
+  private readonly send: SendPracticeSession;
   private readonly storage: KeyValueStorage | null;
-  private readonly fetchImpl: typeof fetch | undefined;
   private queue: QueuedPracticeSession[];
   private readonly inFlight = new Set<string>();
   private flushing: Promise<void> | null = null;
@@ -168,9 +171,8 @@ export class PracticeSessionOutbox {
   private unreachable = false;
 
   constructor(options: PracticeSessionOutboxOptions) {
-    this.url = options.url;
+    this.send = options.send;
     this.storage = options.storage === undefined ? browserStorage() : options.storage;
-    this.fetchImpl = options.fetch;
     const stored = parseJson(this.read(PENDING_SESSIONS_STORAGE_KEY));
     this.queue = Array.isArray(stored)
       ? stored.map(parseQueued).filter((item): item is QueuedPracticeSession => item !== null)
@@ -296,15 +298,8 @@ export class PracticeSessionOutbox {
     let outcome: DeliveryOutcome;
     let status = 0;
     try {
-      const fetchImpl = this.fetchImpl ?? globalThis.fetch;
-      const res = await fetchImpl(this.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(toPayload(item)),
-        keepalive,
-      });
-      status = res.status;
-      outcome = classifyResponseStatus(res.status);
+      status = await this.send(toPayload(item), { keepalive });
+      outcome = classifyResponseStatus(status);
     } catch {
       outcome = 'unreachable';
     } finally {

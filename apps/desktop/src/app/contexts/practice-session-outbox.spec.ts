@@ -8,6 +8,7 @@ import {
   type OutboxEvent,
   PENDING_SESSIONS_STORAGE_KEY,
   PracticeSessionOutbox,
+  type SendPracticeSession,
 } from './practice-session-outbox';
 
 const API_URL = 'http://localhost:3000/api/practice-sessions';
@@ -27,6 +28,19 @@ class MemoryStorage implements KeyValueStorage {
 
 function response(status: number): Response {
   return { ok: status >= 200 && status < 300, status } as Response;
+}
+
+/** The HTTP backend's save, over a fetch mock (same request as http-backend.ts). */
+function sendVia(fetchImpl: typeof fetch): SendPracticeSession {
+  return async (payload, { keepalive }) => {
+    const res = await fetchImpl(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      keepalive,
+    });
+    return res.status;
+  };
 }
 
 const session = (id: string, durationSeconds = 60) => ({
@@ -59,7 +73,7 @@ describe('PracticeSessionOutbox', () => {
 
   it('persists a session before sending it and forgets it once the API stored it', async () => {
     const fetchMock = vi.fn<typeof fetch>(() => Promise.resolve(response(201)));
-    const outbox = new PracticeSessionOutbox({ url: API_URL, storage, fetch: fetchMock });
+    const outbox = new PracticeSessionOutbox({ storage, send: sendVia(fetchMock) });
     outbox.enqueue(session('aaaa1111'));
     expect(JSON.parse(storage.getItem(PENDING_SESSIONS_STORAGE_KEY) ?? '[]')).toHaveLength(1);
 
@@ -75,7 +89,7 @@ describe('PracticeSessionOutbox', () => {
 
   it('keeps sessions while the API is unreachable and sends them on a later flush', async () => {
     const fetchMock = vi.fn<typeof fetch>(() => Promise.reject(new TypeError('Failed to fetch')));
-    const outbox = new PracticeSessionOutbox({ url: API_URL, storage, fetch: fetchMock });
+    const outbox = new PracticeSessionOutbox({ storage, send: sendVia(fetchMock) });
     outbox.enqueue(session('aaaa1111', 30));
     outbox.enqueue(session('bbbb2222', 45));
     await outbox.flush();
@@ -85,7 +99,7 @@ describe('PracticeSessionOutbox', () => {
 
     // A new app start (new instance) still has them and delivers them.
     fetchMock.mockImplementation(() => Promise.resolve(response(201)));
-    const next = new PracticeSessionOutbox({ url: API_URL, storage, fetch: fetchMock });
+    const next = new PracticeSessionOutbox({ storage, send: sendVia(fetchMock) });
     expect(next.pending().map((s) => s.sessionId)).toEqual(['aaaa1111', 'bbbb2222']);
     await next.flush();
     expect(next.pending()).toHaveLength(0);
@@ -93,7 +107,7 @@ describe('PracticeSessionOutbox', () => {
 
   it('treats a duplicate (409) as delivered', async () => {
     const fetchMock = vi.fn<typeof fetch>(() => Promise.resolve(response(409)));
-    const outbox = new PracticeSessionOutbox({ url: API_URL, storage, fetch: fetchMock });
+    const outbox = new PracticeSessionOutbox({ storage, send: sendVia(fetchMock) });
     outbox.enqueue(session('aaaa1111'));
     await outbox.flush();
     expect(outbox.pending()).toHaveLength(0);
@@ -104,7 +118,7 @@ describe('PracticeSessionOutbox', () => {
       const body = JSON.parse(String(init?.body)) as { sessionId: string };
       return Promise.resolve(response(body.sessionId === 'bad00000' ? 400 : 500));
     });
-    const outbox = new PracticeSessionOutbox({ url: API_URL, storage, fetch: fetchMock });
+    const outbox = new PracticeSessionOutbox({ storage, send: sendVia(fetchMock) });
     outbox.enqueue(session('bad00000'));
     outbox.enqueue(session('err00000'));
     await outbox.flush();
@@ -124,7 +138,7 @@ describe('PracticeSessionOutbox', () => {
           release = () => resolve(response(201));
         })
     );
-    const outbox = new PracticeSessionOutbox({ url: API_URL, storage, fetch: fetchMock });
+    const outbox = new PracticeSessionOutbox({ storage, send: sendVia(fetchMock) });
     outbox.enqueue(session('aaaa1111'));
     const first = outbox.flush();
     outbox.enqueue(session('bbbb2222'));
@@ -140,7 +154,7 @@ describe('PracticeSessionOutbox', () => {
 
   it('sends with keepalive on exit and skips sessions already in flight', () => {
     const fetchMock = vi.fn<typeof fetch>(() => new Promise<Response>(() => undefined));
-    const outbox = new PracticeSessionOutbox({ url: API_URL, storage, fetch: fetchMock });
+    const outbox = new PracticeSessionOutbox({ storage, send: sendVia(fetchMock) });
     outbox.enqueue(session('aaaa1111'));
     void outbox.flush();
     outbox.enqueue(session('bbbb2222'));
@@ -155,11 +169,11 @@ describe('PracticeSessionOutbox', () => {
   });
 
   it('recovers the checkpoint of a session the previous run could not finish', () => {
-    const before = new PracticeSessionOutbox({ url: API_URL, storage, fetch: vi.fn() });
+    const before = new PracticeSessionOutbox({ storage, send: sendVia(vi.fn()) });
     const updatedAt = Date.parse('2026-11-26T09:30:00.000Z');
     before.saveCheckpoint({ sessionId: 'crash000', durationMs: 2_400_400, updatedAt });
 
-    const after = new PracticeSessionOutbox({ url: API_URL, storage, fetch: vi.fn() });
+    const after = new PracticeSessionOutbox({ storage, send: sendVia(vi.fn()) });
     expect(after.recoverCheckpoint()).toEqual({
       sessionId: 'crash000',
       durationSeconds: 2400,
@@ -175,7 +189,7 @@ describe('PracticeSessionOutbox', () => {
   });
 
   it('does not replace a session that was already queued on exit with its older checkpoint', () => {
-    const outbox = new PracticeSessionOutbox({ url: API_URL, storage, fetch: vi.fn() });
+    const outbox = new PracticeSessionOutbox({ storage, send: sendVia(vi.fn()) });
     outbox.saveCheckpoint({ sessionId: 'same0000', durationMs: 50_000, updatedAt: 1_000 });
     outbox.enqueue(session('same0000', 61));
     expect(outbox.recoverCheckpoint()).toBeNull();
@@ -185,7 +199,7 @@ describe('PracticeSessionOutbox', () => {
   it('ignores corrupt storage and keeps working in memory when storage throws', async () => {
     storage.setItem(PENDING_SESSIONS_STORAGE_KEY, '{not json');
     storage.setItem(ACTIVE_SESSION_STORAGE_KEY, '"nope"');
-    const outbox = new PracticeSessionOutbox({ url: API_URL, storage, fetch: vi.fn() });
+    const outbox = new PracticeSessionOutbox({ storage, send: sendVia(vi.fn()) });
     expect(outbox.pending()).toHaveLength(0);
     expect(outbox.recoverCheckpoint()).toBeNull();
 
@@ -202,9 +216,8 @@ describe('PracticeSessionOutbox', () => {
     };
     const fetchMock = vi.fn<typeof fetch>(() => Promise.resolve(response(201)));
     const memoryOnly = new PracticeSessionOutbox({
-      url: API_URL,
       storage: throwing,
-      fetch: fetchMock,
+      send: sendVia(fetchMock),
     });
     memoryOnly.enqueue(session('aaaa1111'));
     expect(memoryOnly.pending()).toHaveLength(1);
@@ -214,7 +227,7 @@ describe('PracticeSessionOutbox', () => {
 
   it('treats the idempotent 200 answer to a resent session as delivered', async () => {
     const fetchMock = vi.fn<typeof fetch>(() => Promise.resolve(response(200)));
-    const outbox = new PracticeSessionOutbox({ url: API_URL, storage, fetch: fetchMock });
+    const outbox = new PracticeSessionOutbox({ storage, send: sendVia(fetchMock) });
     const events: OutboxEvent[] = [];
     outbox.subscribe((event) => events.push(event));
     outbox.enqueue(session('aaaa1111'));
@@ -229,7 +242,7 @@ describe('PracticeSessionOutbox', () => {
       const status = { good0000: 201, bad00000: 400 }[body.sessionId] ?? 500;
       return Promise.resolve(response(status));
     });
-    const outbox = new PracticeSessionOutbox({ url: API_URL, storage, fetch: fetchMock });
+    const outbox = new PracticeSessionOutbox({ storage, send: sendVia(fetchMock) });
     const events: OutboxEvent[] = [];
     const unsubscribe = outbox.subscribe((event) => events.push(event));
     outbox.enqueue(session('good0000'));
@@ -251,7 +264,7 @@ describe('PracticeSessionOutbox', () => {
   });
 
   it('reports sessions pushed out of a full queue as dropped', () => {
-    const outbox = new PracticeSessionOutbox({ url: API_URL, storage, fetch: vi.fn() });
+    const outbox = new PracticeSessionOutbox({ storage, send: sendVia(vi.fn()) });
     const events: OutboxEvent[] = [];
     outbox.subscribe((event) => events.push(event));
     for (let i = 0; i <= MAX_QUEUED_SESSIONS; i++) {
@@ -263,7 +276,7 @@ describe('PracticeSessionOutbox', () => {
 
   it('tells listeners when the API answers again after being unreachable', async () => {
     const fetchMock = vi.fn<typeof fetch>(() => Promise.reject(new TypeError('Failed to fetch')));
-    const outbox = new PracticeSessionOutbox({ url: API_URL, storage, fetch: fetchMock });
+    const outbox = new PracticeSessionOutbox({ storage, send: sendVia(fetchMock) });
     const events: OutboxEvent[] = [];
     outbox.subscribe((event) => events.push(event));
     outbox.enqueue(session('aaaa1111'));

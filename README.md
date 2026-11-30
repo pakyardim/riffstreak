@@ -1,14 +1,66 @@
-# Riffstreak
+# RiffStreak
 
-<a alt="Nx logo" href="https://nx.dev" target="_blank" rel="noreferrer"><img src="https://raw.githubusercontent.com/nrwl/nx/master/images/nx-logo.png" width="45"></a>
+A desktop app for practicing guitar: import a Guitar Pro, MIDI or MusicXML file, play along with
+the tab, and get a report on every note you played (pitch and timing). It also tracks your daily
+practice time and streak.
 
-✨ Your new, shiny [Nx workspace](https://nx.dev) is almost ready ✨.
+## Download
 
-[Learn more about this workspace setup and its capabilities](https://nx.dev/getting-started/intro#learn-nx?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects) or run `npx nx graph` to visually explore what was created. Now, let's get you up to speed!
+Get the latest version from the [Releases](../../releases) page:
 
-## Finish your remote caching setup
+| System                | File                                 |
+| --------------------- | ------------------------------------ |
+| macOS (Apple Silicon) | `RiffStreak_<version>_aarch64.dmg`   |
+| macOS (Intel)         | `RiffStreak_<version>_x64.dmg`       |
+| Windows               | `RiffStreak_<version>_x64-setup.exe` |
+| Linux                 | `.AppImage` or `.deb`                |
 
-[Click here to finish setting up your workspace!](https://cloud.nx.app/connect/Xglr8xz5JK)
+The app works on its own. Your songs and practice history are stored on your computer and are not
+sent anywhere.
+
+### Opening the app
+
+The builds are not code signed yet, so macOS and Windows warn the first time you open them.
+
+**macOS:** if you see _"RiffStreak is damaged and can't be opened"_ or _"cannot be opened because
+the developer cannot be verified"_, move the app to Applications and run this once in Terminal:
+
+```sh
+xattr -cr /Applications/RiffStreak.app
+```
+
+Then open it normally.
+
+**Windows:** if SmartScreen shows _"Windows protected your PC"_, click **More info**, then
+**Run anyway**.
+
+## Data modes
+
+The desktop app can store its data in two ways. The mode is chosen at build time with
+`VITE_DATA_MODE`:
+
+| Mode              | Where the data lives                                        | Commands                                |
+| ----------------- | ----------------------------------------------------------- | --------------------------------------- |
+| `local` (default) | A SQLite file in the app's data folder. No services needed. | `pnpm dev:app`, `pnpm build:app`        |
+| `server`          | `apps/api-hub` (Postgres) over HTTP, plus `apps/api-ml`.    | `pnpm dev:all`, `pnpm build:app:server` |
+
+In server mode the API address is `http://localhost:3000/api` unless `VITE_API_URL` is set.
+In local mode a microphone is checked for a clear pitch in the guitar range instead of the
+YAMNet classifier in `apps/api-ml`.
+
+Both modes go through the same interface (`apps/desktop/src/app/api/data-backend.ts`):
+`http-backend.ts` for api-hub and `local/local-backend.ts` for SQLite. A change to what the app
+stores must be made in both.
+
+## Releasing
+
+1. Bump `version` in `apps/desktop/src-tauri/tauri.conf.json` (and `APP_VERSION` in
+   `apps/desktop/src/app/components/settings/about-settings.tsx`).
+2. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
+3. The [Release workflow](.github/workflows/release.yml) builds macOS, Windows and Linux installers
+   and attaches them to a draft release. Review it on the Releases page and publish it.
+
+# Development
 
 ## 📝 ESLint Documentation
 

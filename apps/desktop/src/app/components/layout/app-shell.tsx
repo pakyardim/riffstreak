@@ -46,6 +46,14 @@ export function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+/**
+ * Only the macOS window is transparent with native sidebar vibrancy (tauri.conf.json); Windows
+ * and Linux get an opaque window (tauri.windows/linux.conf.json) and the browser fallback styles.
+ */
+export function hasNativeVibrancy(): boolean {
+  return isTauri() && /Mac/i.test(navigator.userAgent);
+}
+
 function loadCollapsed(): boolean {
   try {
     return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
@@ -356,7 +364,7 @@ const Sidebar: React.FC<{
  */
 export const AppShell: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { route, navigate, openSongs, closeSong } = useNavigation();
-  const [vibrancy] = useState(isTauri);
+  const [vibrancy] = useState(hasNativeVibrancy);
   const [collapsed, setCollapsed] = useState(loadCollapsed);
 
   const toggleSidebar = useCallback(() => setCollapsed((prev) => !prev), []);
@@ -365,7 +373,7 @@ export const AppShell: React.FC<{ children: ReactNode }> = ({ children }) => {
     saveCollapsed(collapsed);
   }, [collapsed]);
 
-  // Transparent page background in Tauri so the vibrancy behind the sidebar is visible.
+  // Transparent page background on macOS so the vibrancy behind the sidebar is visible.
   useLayoutEffect(() => {
     if (vibrancy) {
       document.documentElement.setAttribute('data-rs-runtime', 'tauri');

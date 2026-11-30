@@ -2,6 +2,7 @@
  * Pure timing rules of the practice-time tracker (kept out of the React provider so they can be
  * tested). All times are wall-clock milliseconds (Date.now()).
  */
+import { detectPitchMpm } from '@riffstreak/practice-engine';
 
 /** Microphone mode: an analysis window louder than this is sent to YAMNet. */
 export const MIC_ACTIVITY_THRESHOLD_DB = -50;
@@ -19,6 +20,37 @@ export const YAMNET_SAMPLE_RATE = 44_100;
 export const YAMNET_WINDOW_SAMPLES = Math.round(YAMNET_SAMPLE_RATE * ANALYSIS_WINDOW_SEC);
 /** "Playing right now" indicator: a detection within this window. */
 export const PLAYING_INDICATOR_MS = 2_500;
+
+/**
+ * Local data mode has no YAMNet service. There a microphone window counts as guitar when at least
+ * this share of its frames carries a clear, stable pitch in the guitar range: a fan, hum or room
+ * noise has no clear pitch. (Singing or speech can still pass; YAMNet is the stricter check.)
+ */
+export const LOCAL_GUITAR_PITCHED_SHARE = 0.5;
+export const LOCAL_GUITAR_MIN_HZ = 75;
+export const LOCAL_GUITAR_MAX_HZ = 1400;
+export const LOCAL_GUITAR_CLARITY = 0.85;
+const LOCAL_GUITAR_FRAME = 2048;
+
+export function looksLikeGuitar(window: Float32Array, sampleRate: number): boolean {
+  const frames = Math.floor(window.length / LOCAL_GUITAR_FRAME);
+  if (frames === 0) {
+    return false;
+  }
+  let pitched = 0;
+  for (let i = 0; i < frames; i++) {
+    const frame = window.subarray(i * LOCAL_GUITAR_FRAME, (i + 1) * LOCAL_GUITAR_FRAME);
+    const estimate = detectPitchMpm(frame, sampleRate, {
+      minHz: LOCAL_GUITAR_MIN_HZ,
+      maxHz: LOCAL_GUITAR_MAX_HZ,
+      clarityThreshold: LOCAL_GUITAR_CLARITY,
+    });
+    if (estimate) {
+      pitched++;
+    }
+  }
+  return pitched / frames >= LOCAL_GUITAR_PITCHED_SHARE;
+}
 
 /**
  * Practice time to add for the interval (lastTickMs, nowMs]: the part of it that lies before

@@ -9,9 +9,10 @@
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/x-icon" href="/favicon.ico" />
     <script>
-      // Inside Tauri the window is transparent (native sidebar vibrancy): mark the document before
-      // first paint so styles.css keeps the page background transparent.
-      if ('__TAURI_INTERNALS__' in window) {
+      // Inside Tauri on macOS the window is transparent (native sidebar vibrancy): mark the document
+      // before first paint so styles.css keeps the page background transparent. Windows and Linux
+      // windows are opaque and keep the normal background.
+      if ('__TAURI_INTERNALS__' in window && /Mac/i.test(navigator.userAgent)) {
         document.documentElement.setAttribute('data-rs-runtime', 'tauri');
       }
     </script>

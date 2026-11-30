@@ -4,8 +4,11 @@ import {
   createSessionId,
   finalSessionDurationMs,
   formatDuration,
+  looksLikeGuitar,
   shouldEndSession,
   trailingGraceMs,
+  YAMNET_SAMPLE_RATE,
+  YAMNET_WINDOW_SAMPLES,
 } from './practice-tracker';
 
 describe('practice tracker timing', () => {
@@ -70,5 +73,51 @@ describe('practice tracker timing', () => {
 
   it('creates 8-character session ids', () => {
     expect(createSessionId()).toMatch(/^[a-z0-9]{8}$/);
+  });
+});
+
+describe('looksLikeGuitar (local mode microphone check)', () => {
+  const window = (sample: (i: number) => number): Float32Array =>
+    Float32Array.from({ length: YAMNET_WINDOW_SAMPLES }, (_, i) => sample(i));
+
+  /** A plucked A string: 110 Hz with a few decaying harmonics. */
+  const pluck = (i: number): number => {
+    const t = i / YAMNET_SAMPLE_RATE;
+    const env = Math.exp(-t * 2);
+    return (
+      env *
+      (0.5 * Math.sin(2 * Math.PI * 110 * t) +
+        0.25 * Math.sin(2 * Math.PI * 220 * t) +
+        0.12 * Math.sin(2 * Math.PI * 330 * t))
+    );
+  };
+
+  it('accepts a clear note in the guitar range', () => {
+    expect(looksLikeGuitar(window(pluck), YAMNET_SAMPLE_RATE)).toBe(true);
+  });
+
+  it('rejects noise and silence', () => {
+    let seed = 1;
+    const noise = (): number => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return (seed / 2_147_483_648) * 2 - 1;
+    };
+    expect(
+      looksLikeGuitar(
+        window(() => 0.3 * noise()),
+        YAMNET_SAMPLE_RATE
+      )
+    ).toBe(false);
+    expect(
+      looksLikeGuitar(
+        window(() => 0),
+        YAMNET_SAMPLE_RATE
+      )
+    ).toBe(false);
+  });
+
+  it('rejects a mains hum below the guitar range', () => {
+    const hum = (i: number): number => 0.3 * Math.sin((2 * Math.PI * 50 * i) / YAMNET_SAMPLE_RATE);
+    expect(looksLikeGuitar(window(hum), YAMNET_SAMPLE_RATE)).toBe(false);
   });
 });
