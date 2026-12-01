@@ -15,6 +15,7 @@ import {
   Rabbit,
   Repeat,
   RotateCcw,
+  Share,
   Timer,
   Trophy,
   Turtle,
@@ -30,6 +31,7 @@ import {
   formatSpeed,
   tendencyText,
 } from './practice-utils';
+import { useReportShare } from './share/use-report-share';
 import { AccuracySparkline } from './ui/sparkline';
 import { heatColor, tint } from './ui/tones';
 import { songsApi } from '../api/songs-api';
@@ -52,6 +54,9 @@ export interface SessionReportProps {
   report: SessionReport;
   /** Song to load the attempt history for (null = no history). */
   songId: string | null;
+  /** Printed on the shareable report card. */
+  songTitle: string;
+  artist?: string | null;
   /** The take is not in the history yet: "Save" keeps it, closing throws it away. */
   unsaved?: boolean;
   attemptSaveState: AttemptSaveState;
@@ -310,6 +315,8 @@ const LegendDot: React.FC<{ color: string; children: ReactNode }> = ({ color, ch
 export const SessionReportPanel: React.FC<SessionReportProps> = ({
   report,
   songId,
+  songTitle,
+  artist = null,
   unsaved = false,
   attemptSaveState,
   attemptError,
@@ -324,12 +331,14 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
   const [history, setHistory] = useState<AttemptDto[] | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const canSave = unsaved && onSave != null;
+  const [sharing, setSharing] = useState(false);
+  const share = useReportShare(report, { songTitle, artist }, sharing, () => setSharing(false));
 
   // Return saves the take (unless a focused button handles the key itself).
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
   useEffect(() => {
-    if (!canSave) {
+    if (!canSave || sharing) {
       return undefined;
     }
     const onKey = (e: KeyboardEvent): void => {
@@ -342,7 +351,7 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [canSave]);
+  }, [canSave, sharing]);
 
   useEffect(() => {
     if (!songId || attemptSaveState === 'saving') {
@@ -396,6 +405,31 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
     report.extras > 0 ? `${report.extras} extra` : null,
   ].filter(Boolean);
 
+  if (sharing) {
+    return (
+      <Sheet
+        open
+        onClose={() => setSharing(false)}
+        width={640}
+        title="Share report"
+        footer={share.footer}
+      >
+        {share.body}
+      </Sheet>
+    );
+  }
+
+  const shareButton = (
+    <MacButton
+      className="mr-auto"
+      icon={<Share />}
+      onClick={() => setSharing(true)}
+      title="Make an image of this report to send to friends"
+    >
+      Share
+    </MacButton>
+  );
+
   return (
     <Sheet
       open
@@ -405,9 +439,10 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
       footer={
         canSave ? (
           <>
-            <MacButton className="mr-auto" onClick={onClose} title="Close without saving (Esc)">
+            <MacButton onClick={onClose} title="Close without saving (Esc)">
               Discard
             </MacButton>
+            {shareButton}
             <MacButton
               icon={<RotateCcw />}
               onClick={onTryAgain}
@@ -421,6 +456,7 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
           </>
         ) : (
           <>
+            {shareButton}
             <MacButton onClick={onClose}>Done</MacButton>
             <MacButton variant="prominent" icon={<RotateCcw />} onClick={onTryAgain}>
               Try Again

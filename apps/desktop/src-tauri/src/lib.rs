@@ -1,5 +1,7 @@
 use reqwest::Client;
 
+mod share;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
@@ -15,7 +17,11 @@ pub fn run() {
       }
       Ok(())
     })
-    .invoke_handler(tauri::generate_handler![stream_audio_chunk])
+    .invoke_handler(tauri::generate_handler![
+      stream_audio_chunk,
+      share::save_share_image,
+      share::copy_share_image
+    ])
     .run(tauri::generate_context!())
     .expect("error while running tauri application");
 }

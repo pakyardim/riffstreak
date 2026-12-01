@@ -315,6 +315,8 @@ export const HistoryPage: React.FC = () => {
         <SessionReportPanel
           report={open.report}
           songId={open.attempt.songId}
+          songTitle={open.attempt.songTitle}
+          artist={open.attempt.songArtist}
           attemptSaveState="saved"
           attemptError={null}
           onRetrySave={() => undefined}

@@ -788,6 +788,8 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
         <SessionReportPanel
           report={session.report}
           songId={song.id}
+          songTitle={song.title}
+          artist={artist}
           unsaved={session.reportUnsaved}
           attemptSaveState={session.attemptSaveState}
           attemptError={session.attemptError}
