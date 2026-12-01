@@ -154,7 +154,9 @@ const AlphaTabViewImpl: React.FC<AlphaTabViewProps> = ({
         scrollOffsetY: -32,
       },
     });
-    instance.customScrollHandler = createSecondRowScrollHandler(instance);
+    if (variant === 'page') {
+      instance.customScrollHandler = createSecondRowScrollHandler(instance);
+    }
 
     const unsubscribe: Array<() => void> = [
       instance.renderStarted.on(() => setRendering(true)),
