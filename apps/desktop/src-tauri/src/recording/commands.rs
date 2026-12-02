@@ -12,6 +12,7 @@ use tauri::ipc::Response;
 use tauri::{AppHandle, Manager};
 
 use super::library::{self, KeptRecording, TakeInfo};
+use super::mix::{self, Mix};
 use super::permission::{self, Permission};
 use super::{CaptureTarget, Recorder, RETENTION};
 
@@ -70,13 +71,24 @@ pub struct RecordingSummary {
     channels: u16,
     peak_db: f64,
     dropped_frames: u64,
-    /// Nothing audible was recorded: Logic played nothing, or the permission is missing.
+    /// No audible guitar was recorded: Logic played nothing, or the permission is missing.
     silent: bool,
+    /// RiffStreak's own output (backing track, metronome, count-in) was recorded and audible,
+    /// so a "with backing" mix exists.
+    has_backing: bool,
 }
 
 /// Below the 16-bit file's smallest step (about -90 dBFS), so the saved file would be all zeros.
 /// Logic's idle noise floor (around -140 dBFS) counts as silence.
 const SILENCE_DB: f64 = -90.0;
+
+/// RiffStreak's output quieter than this throughout counts as no backing (nothing played).
+const BACKING_MIN_DB: f64 = -70.0;
+
+/// Loudest of `channels` in a recording's per-channel peaks (0 when it has no such channels).
+fn stem_peak(peaks: &[f32], channels: std::ops::Range<usize>) -> f32 {
+    peaks.get(channels).map_or(0.0, |stem| stem.iter().copied().fold(0.0, f32::max))
+}
 
 fn to_db(peak: f32) -> f64 {
     if peak > 0.0 {
@@ -132,7 +144,8 @@ fn summarize(active: ActiveRecording) -> Result<RecordingSummary, String> {
         channels: summary.format.channels,
         peak_db: to_db(summary.peak),
         dropped_frames: summary.capture.dropped_frames,
-        silent: to_db(summary.peak) <= SILENCE_DB,
+        silent: to_db(stem_peak(&summary.channel_peaks, mix::GUITAR_CHANNELS)) <= SILENCE_DB,
+        has_backing: to_db(stem_peak(&summary.channel_peaks, mix::APP_CHANNELS)) > BACKING_MIN_DB,
         path: summary.path,
     })
 }
@@ -216,7 +229,9 @@ pub async fn recording_start(app: AppHandle, session_id: String) -> Result<Recor
                 log::warn!("Finishing the previous recording failed: {err}");
             }
         }
-        let recorder = super::start_app_recording(&CaptureTarget::logic_pro(), &dir, &session_id)?;
+        // The guitar from Logic Pro, then what RiffStreak plays (backing track, metronome).
+        let stems = [CaptureTarget::logic_pro(), CaptureTarget::this_app()];
+        let recorder = super::start_app_recording(&stems, &dir, &session_id)?;
         let format = recorder.format();
         let started = RecordingStarted {
             session_id: session_id.clone(),
@@ -263,18 +278,19 @@ pub async fn recording_stop(app: AppHandle) -> Result<Option<RecordingSummary>, 
     .await
 }
 
-/// Keeps the finished take recorded at `path` (from `recording_stop`): converts it to AAC in the
-/// library under `name` with the take's details.
+/// Keeps `mix` of the finished take recorded at `path` (from `recording_stop`): converts it to
+/// AAC in the library under `name` with the take's details.
 #[tauri::command]
 pub async fn recording_keep(
     app: AppHandle,
     path: PathBuf,
     name: String,
     take: TakeInfo,
+    mix: Mix,
 ) -> Result<KeptRecording, String> {
     blocking(move || {
         ensure_not_recording(&app, &path)?;
-        library::keep(&recordings_dir(&app)?, &path, &library_dir(&app)?, &name, take)
+        library::keep(&recordings_dir(&app)?, &path, &library_dir(&app)?, &name, take, mix)
     })
     .await
 }
@@ -295,13 +311,19 @@ fn ensure_not_recording(app: &AppHandle, path: &Path) -> Result<(), String> {
     }
 }
 
-/// An unkept take's WAV, as raw bytes for a Blob URL: listening before "Save Audio".
+/// `mix` of an unkept take as a stereo WAV, raw bytes for a Blob URL: listening before
+/// "Save Audio".
 #[tauri::command]
-pub async fn recording_take_audio(app: AppHandle, path: PathBuf) -> Result<Response, String> {
+pub async fn recording_take_audio(
+    app: AppHandle,
+    path: PathBuf,
+    mix: Mix,
+) -> Result<Response, String> {
     blocking(move || {
         ensure_not_recording(&app, &path)?;
         let wav = library::checked_temp_wav(&recordings_dir(&app)?, &path)?;
-        let bytes = std::fs::read(wav).map_err(|err| format!("Could not read the take: {err}"))?;
+        let bytes =
+            mix::mix_bytes(&wav, mix).map_err(|err| format!("Could not read the take: {err}"))?;
         Ok(Response::new(bytes))
     })
     .await

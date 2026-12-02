@@ -53,10 +53,11 @@ function summary(sessionId: string, patch: Partial<RecordingSummary> = {}): Reco
     path: `/cache/recordings/session-${sessionId}-1.wav`,
     durationSecs: 42,
     sampleRate: 48_000,
-    channels: 2,
+    channels: 4,
     peakDb: -12,
     droppedFrames: 0,
     silent: false,
+    hasBacking: true,
     ...patch,
   };
 }
@@ -136,23 +137,40 @@ describe('useTakeRecording', () => {
     expect(result.lastTake).toBeNull();
   });
 
-  it('keeps the finished take under the given name', async () => {
+  it('keeps the finished take under the given name, in the chosen mix', async () => {
     workingRecorder();
     await render('idle');
     await render('preparing');
     await settle();
     await render('finishing');
     await settle();
+    expect(result.lastTake?.hasBacking).toBe(true);
     const path = result.lastTake?.path;
-    act(() => result.keep('Song – 2026-12-02 19.00', TAKE));
+    act(() => result.keep('Song – 2026-12-02 19.00', TAKE, 'full'));
     expect(result.lastTake?.saving).toBe(true);
     await settle();
     expect(invokeMock).toHaveBeenLastCalledWith('recording_keep', {
       path,
       name: 'Song – 2026-12-02 19.00',
       take: TAKE,
+      mix: 'full',
     });
     expect(result.lastTake).toMatchObject({ saving: false, saved: { id: 'Kept' } });
+  });
+
+  it('keeps the guitar alone when no backing was recorded', async () => {
+    workingRecorder({ hasBacking: false, channels: 2 });
+    await render('idle');
+    await render('preparing');
+    await settle();
+    await render('finishing');
+    await settle();
+    act(() => result.keep('Song', TAKE, 'full'));
+    await settle();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      'recording_keep',
+      expect.objectContaining({ mix: 'guitar' })
+    );
   });
 
   it('does not offer to keep a silent take', async () => {
@@ -162,7 +180,7 @@ describe('useTakeRecording', () => {
     await settle();
     await render('idle');
     await settle();
-    act(() => result.keep('x', TAKE));
+    act(() => result.keep('x', TAKE, 'full'));
     expect(commands()).not.toContain('recording_keep');
   });
 

@@ -36,6 +36,7 @@ import { useReportShare } from './share/use-report-share';
 import { AccuracySparkline } from './ui/sparkline';
 import { heatColor, tint } from './ui/tones';
 import { songsApi } from '../api/songs-api';
+import type { RecordingMix } from './recording/recording-api';
 import type { TakeAudio } from './recording/use-take-recording';
 import type { AttemptSaveState } from './use-practice-session';
 import type { AttemptDto } from '../api/songs-api';
@@ -80,7 +81,7 @@ export interface SessionReportProps {
    * when the report is reopened from History (no `onSaveAudio`).
    */
   takeAudio?: TakeAudio | null;
-  onSaveAudio?: () => void;
+  onSaveAudio?: (mix: RecordingMix) => void;
   /** Show the saved recording in Finder. */
   onRevealAudio?: () => void;
 }

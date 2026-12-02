@@ -41,6 +41,7 @@ function details(recording: KeptRecording): string {
     recording.accuracyPct != null ? `${Math.round(recording.accuracyPct)}%` : null,
     recording.speed != null && recording.speed !== 1 ? formatSpeed(recording.speed) : null,
     recording.barRange ? formatBarRange(recording.barRange) : null,
+    recording.mix === 'full' ? 'with backing' : null,
   ];
   return bits.filter(Boolean).join(' · ');
 }

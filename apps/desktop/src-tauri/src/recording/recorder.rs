@@ -68,6 +68,8 @@ pub struct RecorderSummary {
     pub format: CaptureFormat,
     pub frames: u64,
     pub peak: f32,
+    /// Peak per channel (1.0 = full scale).
+    pub channel_peaks: Vec<f32>,
     pub capture: CaptureStats,
 }
 
@@ -137,6 +139,7 @@ impl Recorder {
             format: self.format,
             frames: wav.frames,
             peak: wav.peak,
+            channel_peaks: wav.channel_peaks,
             capture,
         })
     }

@@ -1,43 +1,71 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { SegmentedControl } from '@riffstreak/ui-shared';
 import { PlaybackControls } from './playback-controls';
-import { recordingApi } from './recording-api';
+import { recordingApi, type RecordingMix } from './recording-api';
 import { SaveAudioButton } from './save-audio-button';
 import { type AudioSource, useAudioPlayer } from './use-audio-player';
 import type { TakeAudio } from './use-take-recording';
 
 interface TakeAudioCardProps {
   audio: TakeAudio;
-  /** Keeps the take ("Save Audio"); absent when it can only be listened to. */
-  onSave?: () => void;
+  /** Keeps the take in `mix` ("Save Audio"); absent when it can only be listened to. */
+  onSave?: (mix: RecordingMix) => void;
   onReveal: () => void;
 }
 
-/** Where the take's audio comes from: the temporary WAV until it is kept, then the kept file. */
-function takeSource(audio: TakeAudio): AudioSource {
+const MIX_OPTIONS: Array<{ value: RecordingMix; label: string; title: string }> = [
+  {
+    value: 'full',
+    label: 'With backing',
+    title: 'What you heard: your tone from Logic Pro with the backing track and metronome',
+  },
+  { value: 'guitar', label: 'Guitar only', title: 'Only your tone from Logic Pro' },
+];
+
+/** Where `mix` of the take comes from: the temporary WAV until it is kept, then the kept file. */
+export function takeSource(audio: TakeAudio, mix: RecordingMix): AudioSource {
   const { saved, path } = audio;
   return {
-    // The take path stays the key after saving, so audio already loaded keeps playing.
-    key: path || (saved?.id ?? ''),
+    // The take path stays in the key after saving, so audio already loaded keeps playing.
+    key: `${path || (saved?.id ?? '')}#${mix}`,
     load: async () =>
       saved
         ? new Blob([await recordingApi.audio(saved.id)], { type: 'audio/mp4' })
-        : new Blob([await recordingApi.takeAudio(path)], { type: 'audio/wav' }),
+        : new Blob([await recordingApi.takeAudio(path, mix)], { type: 'audio/wav' }),
   };
 }
 
 /**
- * Session report: listen to the take's Logic Pro recording and keep it. Unkept takes are
- * deleted after 24 hours.
+ * Session report: listen to the take's recording (the guitar from Logic Pro, with or without
+ * RiffStreak's backing track) and keep it. Unkept takes are deleted after 24 hours.
  */
 export const TakeAudioCard: React.FC<TakeAudioCardProps> = ({ audio, onSave, onReveal }) => {
   const player = useAudioPlayer();
+  const [chosen, setChosen] = useState<RecordingMix>('full');
+  let mix: RecordingMix = 'guitar';
+  if (audio.saved) {
+    mix = audio.saved.mix;
+  } else if (audio.hasBacking) {
+    mix = chosen;
+  }
+  const source = takeSource(audio, mix);
 
-  let note: React.ReactNode;
+  // Switching mixes mid-playback carries on from the same moment in the other mix.
+  const changeMix = (next: RecordingMix): void => {
+    const playing = player.state?.key === source.key ? player.state : null;
+    setChosen(next);
+    if (playing?.phase === 'playing') {
+      player.seek(takeSource(audio, next), playing.position);
+    }
+  };
+
+  let note: string;
   if (audio.silent) {
     note =
       'Nothing audible came from Logic Pro during this take. Check that Logic Pro plays your tone and that RiffStreak may record system audio (Settings → Take Recording).';
   } else if (audio.saved) {
-    note = `Saved as “${audio.saved.fileName}”. Find it under History → Recordings.`;
+    const withBacking = audio.saved.mix === 'full' ? ', with the backing track' : '';
+    note = `Saved as “${audio.saved.fileName}”${withBacking}. Find it under History → Recordings.`;
   } else {
     note = 'Not kept yet. Takes you don’t save are deleted after 24 hours.';
   }
@@ -45,20 +73,27 @@ export const TakeAudioCard: React.FC<TakeAudioCardProps> = ({ audio, onSave, onR
 
   return (
     <div className="rounded-card border border-separator bg-content-secondary px-3.5 py-3">
+      {!audio.silent && audio.hasBacking ? (
+        <SegmentedControl<RecordingMix>
+          className="mb-2.5"
+          size="small"
+          aria-label="Mix"
+          value={mix}
+          onChange={changeMix}
+          options={MIX_OPTIONS}
+          disabled={audio.saving || audio.saved != null}
+        />
+      ) : null}
       {audio.silent ? null : (
         <div className="flex items-center gap-3">
           <PlaybackControls
             className="flex-1"
             player={player}
-            source={takeSource(audio)}
+            source={source}
             durationSecs={audio.durationSecs}
           />
           {onSave || audio.saved ? (
-            <SaveAudioButton
-              audio={audio}
-              onSave={onSave ?? (() => undefined)}
-              onReveal={onReveal}
-            />
+            <SaveAudioButton audio={audio} onSave={() => onSave?.(mix)} onReveal={onReveal} />
           ) : null}
         </div>
       )}

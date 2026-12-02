@@ -3,6 +3,7 @@
 //!
 //!   cargo run --example tap_probe -- --list
 //!   cargo run --example tap_probe -- [--bundle com.apple.logic10 | --pid 1234] [--seconds 10] [--out DIR]
+//!       [--also-pid 5678 | --also-web-audio-of 1234]   (a second stem, on channels 3-4)
 //!   cargo run --example tap_probe -- --request-permission
 //!
 //! Run from a terminal, macOS asks the terminal app (not RiffStreak) for the permission.
@@ -39,6 +40,7 @@ mod probe {
     pub fn run() -> Result<(), String> {
         let mut args = std::env::args().skip(1);
         let mut target = CaptureTarget::logic_pro();
+        let mut also: Option<CaptureTarget> = None;
         let mut seconds = 10u64;
         let mut dir = std::env::temp_dir().join("riffstreak-tap-probe");
         let mut list = false;
@@ -50,6 +52,13 @@ mod probe {
                 "--request-permission" => request = true,
                 "--bundle" => target = CaptureTarget::BundleId(value()?),
                 "--pid" => target = CaptureTarget::Pid(value()?.parse().map_err(|_| "bad --pid")?),
+                "--also-pid" => {
+                    also = Some(CaptureTarget::Pid(value()?.parse().map_err(|_| "bad --also-pid")?));
+                }
+                "--also-web-audio-of" => {
+                    let pid = value()?.parse().map_err(|_| "bad --also-web-audio-of")?;
+                    also = Some(CaptureTarget::WebAudioOf(pid));
+                }
                 "--seconds" => seconds = value()?.parse().map_err(|_| "bad --seconds")?,
                 "--out" => dir = PathBuf::from(value()?),
                 other => return Err(format!("unknown argument {other}")),
@@ -76,7 +85,12 @@ mod probe {
         }
 
         println!("target:     {target:?}");
-        let recorder = start_app_recording(&target, &dir, "probe")?;
+        let mut stems = vec![target];
+        if let Some(also) = also {
+            println!("also:       {also:?}");
+            stems.push(also);
+        }
+        let recorder = start_app_recording(&stems, &dir, "probe")?;
         let format = recorder.format();
         println!("format:     {} Hz, {} channel(s)", format.sample_rate, format.channels);
         println!("file:       {}", recorder.path().display());
@@ -99,6 +113,9 @@ mod probe {
             db(summary.peak),
             summary.capture.dropped_frames,
         );
+        for (channel, peak) in summary.channel_peaks.iter().enumerate() {
+            println!("  channel {}: peak {}", channel + 1, db(*peak));
+        }
         if summary.peak == 0.0 {
             println!("            all silence: nothing played, or the permission is missing");
         }

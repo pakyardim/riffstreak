@@ -43,7 +43,11 @@ import {
   sameSettings,
   toSongPracticeSettings,
 } from '../practice/practice-utils';
-import { recordingName, takeInfoFromReport } from '../practice/recording/recording-api';
+import {
+  recordingName,
+  type RecordingMix,
+  takeInfoFromReport,
+} from '../practice/recording/recording-api';
 import { RecordingIndicator } from '../practice/recording/recording-indicator';
 import { readTakeRecordingEnabled } from '../practice/recording/recording-settings';
 import { useTakeRecording } from '../practice/recording/use-take-recording';
@@ -570,14 +574,18 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
 
   // Loop takes: one pass of the report shown on the tab (the report is hidden meanwhile).
   const report = session.report;
-  const saveTakeAudio = useCallback(() => {
-    if (report) {
-      keepTakeAudio(
-        recordingName(song.title, report.startedAt),
-        takeInfoFromReport(report, { id: song.id, title: song.title, artist })
-      );
-    }
-  }, [report, keepTakeAudio, song.id, song.title, artist]);
+  const saveTakeAudio = useCallback(
+    (mix: RecordingMix) => {
+      if (report) {
+        keepTakeAudio(
+          recordingName(song.title, report.startedAt),
+          takeInfoFromReport(report, { id: song.id, title: song.title, artist }),
+          mix
+        );
+      }
+    },
+    [report, keepTakeAudio, song.id, song.title, artist]
+  );
   const [reviewPass, setReviewPass] = useState<number | null>(null);
   useEffect(() => setReviewPass(null), [report]);
   const reviewPasses = useMemo(

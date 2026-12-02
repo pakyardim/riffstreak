@@ -9,6 +9,12 @@ import type { SessionReport } from '@riffstreak/practice-engine';
 
 export type RecordingPermission = 'authorized' | 'denied' | 'unknown' | 'unsupported';
 
+/**
+ * Which stems a take's audio holds: the guitar alone, or the guitar with what RiffStreak played
+ * (backing track, metronome, count-in) as the player heard them.
+ */
+export type RecordingMix = 'guitar' | 'full';
+
 export interface RecordingSupport {
   /** macOS 14.2 or later. */
   supported: boolean;
@@ -34,8 +40,10 @@ export interface RecordingSummary {
   channels: number;
   peakDb: number;
   droppedFrames: number;
-  /** Nothing audible was recorded (Logic played nothing, or the permission is missing). */
+  /** No audible guitar was recorded (Logic played nothing, or the permission is missing). */
   silent: boolean;
+  /** RiffStreak's own output was recorded too, so the take has a 'full' mix. */
+  hasBacking: boolean;
 }
 
 /** What a kept recording was: stored next to its audio. */
@@ -57,6 +65,7 @@ export interface KeptRecording extends TakeInfo {
   fileName: string;
   keptAtMs: number;
   durationSecs: number;
+  mix: RecordingMix;
 }
 
 /** Tauri rejects with the command's error string. */
@@ -79,14 +88,14 @@ export const recordingApi = {
     invoke<RecordingStarted>('recording_start', { sessionId }),
   /** Finishes the running recording; null when nothing was recording. */
   stop: (): Promise<RecordingSummary | null> => invoke<RecordingSummary | null>('recording_stop'),
-  keep: (path: string, name: string, take: TakeInfo): Promise<KeptRecording> =>
-    invoke<KeptRecording>('recording_keep', { path, name, take }),
+  keep: (path: string, name: string, take: TakeInfo, mix: RecordingMix): Promise<KeptRecording> =>
+    invoke<KeptRecording>('recording_keep', { path, name, take, mix }),
   list: (): Promise<KeptRecording[]> => invoke<KeptRecording[]>('recording_list'),
   /** AAC in MPEG-4 (`audio/mp4`). */
   audio: (id: string): Promise<ArrayBuffer> => invoke<ArrayBuffer>('recording_audio', { id }),
-  /** An unkept take's temporary WAV (`audio/wav`), to listen before keeping it. */
-  takeAudio: (path: string): Promise<ArrayBuffer> =>
-    invoke<ArrayBuffer>('recording_take_audio', { path }),
+  /** `mix` of an unkept take as a stereo WAV (`audio/wav`), to listen before keeping it. */
+  takeAudio: (path: string, mix: RecordingMix): Promise<ArrayBuffer> =>
+    invoke<ArrayBuffer>('recording_take_audio', { path, mix }),
   reveal: (id: string): Promise<void> => invoke<void>('recording_reveal', { id }),
   remove: (id: string): Promise<void> => invoke<void>('recording_delete', { id }),
 };

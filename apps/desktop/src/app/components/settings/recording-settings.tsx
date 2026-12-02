@@ -87,7 +87,7 @@ export const RecordingSettingsPanel: React.FC = () => {
     <GroupedSection id="settings-recording" title="Take Recording">
       <FormRow
         label="Record Logic Pro during takes"
-        description="Records your tone from Logic Pro while you play a take. Keep a take with Save Audio in the session report; takes you don't keep are deleted after 24 hours."
+        description="Records your tone from Logic Pro, and the backing track RiffStreak plays, while you play a take. Listen back and keep it with Save Audio in the session report; takes you don't keep are deleted after 24 hours."
         control={
           <Switch
             label="Record Logic Pro during takes"

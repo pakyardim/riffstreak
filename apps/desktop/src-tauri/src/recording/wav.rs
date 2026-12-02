@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
-const HEADER_LEN: usize = 44;
+pub(crate) const HEADER_LEN: usize = 44;
 const BYTES_PER_SAMPLE: u64 = 2;
 
 /// Interleaved 16-bit PCM WAV file that grows as samples arrive.
@@ -20,14 +20,17 @@ pub struct WavWriter {
     /// (about 6 hours of 48 kHz stereo).
     max_data_bytes: u64,
     peak: f32,
+    channel_peaks: Vec<f32>,
     scratch: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WavSummary {
     pub frames: u64,
     /// Largest absolute sample value before clipping (1.0 = full scale).
     pub peak: f32,
+    /// The same per channel.
+    pub channel_peaks: Vec<f32>,
 }
 
 impl WavWriter {
@@ -47,6 +50,7 @@ impl WavWriter {
             data_bytes: 0,
             max_data_bytes,
             peak: 0.0,
+            channel_peaks: vec![0.0; usize::from(channels)],
             scratch: Vec::new(),
         };
         let header = header_bytes(sample_rate, channels, 0);
@@ -64,6 +68,9 @@ impl WavWriter {
         let room = ((self.max_data_bytes - self.data_bytes) / BYTES_PER_SAMPLE) as usize;
         let samples = &samples[..samples.len().min(room)];
         let mut chunk_peak = 0.0_f32;
+        let channels = self.channel_peaks.len();
+        // Writes may end mid-frame, so the first sample's channel follows from what is written.
+        let mut channel = (self.data_bytes / BYTES_PER_SAMPLE) as usize % channels;
         self.scratch.clear();
         self.scratch.reserve(samples.len() * BYTES_PER_SAMPLE as usize);
         for &sample in samples {
@@ -72,6 +79,10 @@ impl WavWriter {
             if magnitude > chunk_peak {
                 chunk_peak = magnitude;
             }
+            if magnitude > self.channel_peaks[channel] {
+                self.channel_peaks[channel] = magnitude;
+            }
+            channel = if channel + 1 == channels { 0 } else { channel + 1 };
             let value = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
             self.scratch.extend_from_slice(&value.to_le_bytes());
         }
@@ -100,7 +111,7 @@ impl WavWriter {
     pub fn finish(mut self) -> io::Result<WavSummary> {
         self.update_header()?;
         self.out.get_ref().sync_all()?;
-        Ok(WavSummary { frames: self.frames(), peak: self.peak })
+        Ok(WavSummary { frames: self.frames(), peak: self.peak, channel_peaks: self.channel_peaks })
     }
 }
 
@@ -128,7 +139,7 @@ pub fn duration_secs(path: &Path) -> io::Result<f64> {
     Ok((data_bytes / u64::from(block_align)) as f64 / f64::from(sample_rate))
 }
 
-fn header_bytes(sample_rate: u32, channels: u16, data_bytes: u32) -> [u8; HEADER_LEN] {
+pub(crate) fn header_bytes(sample_rate: u32, channels: u16, data_bytes: u32) -> [u8; HEADER_LEN] {
     let block_align = channels * BYTES_PER_SAMPLE as u16;
     let byte_rate = sample_rate * u32::from(block_align);
     let mut header = [0u8; HEADER_LEN];
@@ -231,10 +242,22 @@ mod tests {
     }
 
     #[test]
+    fn tracks_the_peak_of_each_channel_across_writes_that_split_frames() {
+        let path = temp_path("channels.wav");
+        let mut writer = WavWriter::create(&path, 48_000, 4).unwrap();
+        writer.write_samples(&[0.1, 0.2, 0.3]).unwrap(); // ends mid-frame
+        writer.write_samples(&[-0.4, 0.5, 0.0, 0.0, -0.9]).unwrap();
+        let summary = writer.finish().unwrap();
+        assert_eq!(summary.frames, 2);
+        assert_eq!(summary.channel_peaks, vec![0.5, 0.2, 0.3, 0.9]);
+        assert_eq!(summary.peak, 0.9);
+    }
+
+    #[test]
     fn an_empty_recording_is_still_a_valid_file() {
         let path = temp_path("empty.wav");
         let summary = WavWriter::create(&path, 48_000, 2).unwrap().finish().unwrap();
-        assert_eq!(summary, WavSummary { frames: 0, peak: 0.0 });
+        assert_eq!(summary, WavSummary { frames: 0, peak: 0.0, channel_peaks: vec![0.0, 0.0] });
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(bytes.len(), HEADER_LEN);
         assert_eq!(u32_at(&bytes, 4), 36);

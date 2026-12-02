@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { type KeptRecording, recordingApi, recordingError, type TakeInfo } from './recording-api';
+import {
+  type KeptRecording,
+  recordingApi,
+  recordingError,
+  type RecordingMix,
+  type TakeInfo,
+} from './recording-api';
 import type { PracticeSessionStatus } from '../use-practice-session';
 
 /** What the REC indicator shows while a take runs. */
@@ -16,6 +22,8 @@ export interface TakeAudio {
   path: string;
   durationSecs: number;
   silent: boolean;
+  /** A 'full' mix (with RiffStreak's backing track) can be played and kept. */
+  hasBacking: boolean;
   saving: boolean;
   saved: KeptRecording | null;
   error: string | null;
@@ -27,6 +35,7 @@ export function keptTakeAudio(recording: KeptRecording): TakeAudio {
     path: '',
     durationSecs: recording.durationSecs,
     silent: false,
+    hasBacking: false,
     saving: false,
     saved: recording,
     error: null,
@@ -37,8 +46,8 @@ export interface UseTakeRecordingResult {
   live: LiveRecording;
   /** Audio of the last finished take, until the next take starts. */
   lastTake: TakeAudio | null;
-  /** Keeps `lastTake` in the recordings library under `name`. */
-  keep(name: string, take: TakeInfo): void;
+  /** Keeps `mix` of `lastTake` in the recordings library under `name`. */
+  keep(name: string, take: TakeInfo, mix: RecordingMix): void;
   /** Shows the kept recording in Finder. */
   reveal(): void;
 }
@@ -155,6 +164,7 @@ export function useTakeRecording(
           path: summary.path,
           durationSecs: summary.durationSecs,
           silent: summary.silent,
+          hasBacking: summary.hasBacking,
           saving: false,
           saved: null,
           error: null,
@@ -177,7 +187,7 @@ export function useTakeRecording(
     };
   }, [enqueue]);
 
-  const keep = useCallback((name: string, take: TakeInfo) => {
+  const keep = useCallback((name: string, take: TakeInfo, mix: RecordingMix) => {
     const current = lastTakeRef.current;
     if (!current || current.saving || current.saved || current.silent) {
       return;
@@ -189,7 +199,7 @@ export function useTakeRecording(
     };
     update({ saving: true, error: null });
     recordingApi
-      .keep(current.path, name, take)
+      .keep(current.path, name, take, current.hasBacking ? mix : 'guitar')
       .then((saved) => update({ saving: false, saved }))
       .catch((e: unknown) =>
         update({ saving: false, error: recordingError(e, 'Could not save the audio.') })

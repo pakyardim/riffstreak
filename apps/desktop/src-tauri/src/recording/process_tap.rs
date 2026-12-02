@@ -1,12 +1,13 @@
-//! Captures what another app plays (Logic Pro) with a Core Audio process tap (macOS 14.2+).
+//! Captures what apps play (Logic Pro, and RiffStreak's own backing track) with Core Audio
+//! process taps (macOS 14.2+).
 //!
-//!   CATapDescription (stereo mixdown of the app's process objects)
+//!   CATapDescription per stem (stereo mixdown of that app's process objects)
 //!     -> AudioHardwareCreateProcessTap
-//!     -> private aggregate device whose only input is the tap
-//!     -> IO proc on the aggregate device: copies the tap's input into a lock-free ring
+//!     -> private aggregate device whose only inputs are the taps, in stem order
+//!     -> IO proc on the aggregate device: copies every tap's input into a lock-free ring
 //!
-//! The tap is unmuted: the app keeps playing to its own output (the audio interface) while it is
-//! recorded. The IO proc runs on Core Audio's real-time thread, so it only copies samples into
+//! All taps of one capture run in the same IO proc, so the stems are sample-aligned. Taps are
+//! unmuted: the apps keep playing to their own outputs while they are recorded. The IO proc runs on Core Audio's real-time thread, so it only copies samples into
 //! the ring (no locks, allocation or I/O); the recorder's writer thread drains it to disk.
 //!
 //! `AudioHardwareCreateProcessTap` / `AudioHardwareDestroyProcessTap` only exist on macOS 14.2
@@ -285,6 +286,23 @@ pub fn list_processes() -> Result<Vec<AudioProcess>, String> {
         .collect())
 }
 
+type ResponsiblePidFn = unsafe extern "C" fn(pid: i32) -> i32;
+
+/// The process macOS holds responsible for `pid`: the app itself for an app, the app that
+/// launched it for its XPC helpers (WebKit's GPU and web content processes) and, in development,
+/// the terminal or editor that started the app. None if macOS does not say.
+pub fn responsible_pid(pid: i32) -> Option<i32> {
+    static FUNCTION: OnceLock<Option<ResponsiblePidFn>> = OnceLock::new();
+    let function = FUNCTION.get_or_init(|| unsafe {
+        // Private but stable libSystem function (Activity Monitor groups helpers with it).
+        let symbol =
+            libc::dlsym(libc::RTLD_DEFAULT, c"responsibility_get_pid_responsible_for_pid".as_ptr());
+        (!symbol.is_null()).then(|| std::mem::transmute::<*mut c_void, ResponsiblePidFn>(symbol))
+    });
+    let responsible = unsafe { function.as_ref()?(pid) };
+    (responsible > 0).then_some(responsible)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Capture
 
@@ -302,9 +320,9 @@ struct CallbackContext {
 // itself; everything else is atomic.
 unsafe impl Sync for CallbackContext {}
 
-/// A running process tap. Stops and releases every Core Audio object on `stop()` or drop.
+/// Running process taps. Stops and releases every Core Audio object on `stop()` or drop.
 pub struct ProcessTapCapture {
-    tap: AudioObjectID,
+    taps: Vec<AudioObjectID>,
     aggregate: AudioObjectID,
     io_proc: AudioDeviceIOProcID,
     running: bool,
@@ -318,22 +336,23 @@ pub struct ProcessTapCapture {
 unsafe impl Send for ProcessTapCapture {}
 
 impl ProcessTapCapture {
-    /// Taps the stereo mixdown of `processes` (Core Audio process object IDs, see
-    /// `list_processes`). The ring holds `ring_seconds` of audio.
+    /// Taps the stereo mixdown of each stem's `processes` (Core Audio process object IDs, see
+    /// `list_processes`). The frames hold the stems' channels in order (stem 0 left, right,
+    /// stem 1 left, right, ...). The ring holds `ring_seconds` of audio.
     pub fn start(
-        processes: &[AudioObjectID],
+        stems: &[Vec<AudioObjectID>],
         ring_seconds: f64,
     ) -> Result<(Self, Consumer<f32>, CaptureFormat), String> {
         let functions =
             tap_functions().ok_or("Recording another app needs macOS 14.2 or later.")?;
         let class =
             tap_description_class().ok_or("Recording another app needs macOS 14.2 or later.")?;
-        if processes.is_empty() {
+        if stems.is_empty() || stems.iter().any(Vec::is_empty) {
             return Err("No process to record.".into());
         }
 
         let mut capture = Self {
-            tap: 0,
+            taps: Vec::with_capacity(stems.len()),
             aggregate: 0,
             io_proc: None,
             running: false,
@@ -341,27 +360,43 @@ impl ProcessTapCapture {
             final_stats: CaptureStats::default(),
         };
 
-        let tap_uid = autoreleasepool(|_| create_tap(functions, class, processes, &mut capture.tap))?;
+        let mut tap_uids = Vec::with_capacity(stems.len());
+        let mut channels = 0;
+        let mut tap_rate = 0.0;
+        for processes in stems {
+            let mut tap = 0;
+            let created = autoreleasepool(|_| create_tap(functions, class, processes, &mut tap));
+            if tap != 0 {
+                capture.taps.push(tap); // torn down with the rest should a later step fail
+            }
+            tap_uids.push(created?);
 
-        let tap_format: AudioStreamBasicDescription = get_property(capture.tap, TAP_FORMAT)
-            .map_err(|status| format!("Reading the tap format failed ({}).", describe_status(status)))?;
-        let channels = tap_format.channels_per_frame as usize;
-        if tap_format.format_id != FORMAT_LINEAR_PCM
-            || tap_format.format_flags & FORMAT_FLAG_IS_FLOAT == 0
-            || tap_format.bits_per_channel != 32
-            || channels == 0
-            || channels > MAX_CHANNELS
-        {
-            return Err(format!("Unsupported tap format: {tap_format:?}"));
+            let tap_format: AudioStreamBasicDescription = get_property(tap, TAP_FORMAT).map_err(
+                |status| format!("Reading the tap format failed ({}).", describe_status(status)),
+            )?;
+            let tap_channels = tap_format.channels_per_frame as usize;
+            if tap_format.format_id != FORMAT_LINEAR_PCM
+                || tap_format.format_flags & FORMAT_FLAG_IS_FLOAT == 0
+                || tap_format.bits_per_channel != 32
+                || tap_channels == 0
+                || channels + tap_channels > MAX_CHANNELS
+            {
+                return Err(format!("Unsupported tap format: {tap_format:?}"));
+            }
+            channels += tap_channels;
+            if tap_rate == 0.0 {
+                tap_rate = tap_format.sample_rate;
+            }
         }
 
-        autoreleasepool(|_| create_aggregate_device(&tap_uid, &mut capture.aggregate))?;
+        autoreleasepool(|_| create_aggregate_device(&tap_uids, &mut capture.aggregate))?;
 
-        // The aggregate device clocks the IO proc; it normally runs at the tap's rate.
+        // The aggregate device clocks the IO proc; taps at other rates are resampled to it
+        // (drift compensation), so every stem arrives at this rate.
         let sample_rate = get_property::<f64>(capture.aggregate, DEVICE_NOMINAL_SAMPLE_RATE)
             .ok()
             .filter(|rate| *rate > 0.0)
-            .unwrap_or(tap_format.sample_rate);
+            .unwrap_or(tap_rate);
         let format = CaptureFormat { sample_rate: sample_rate.round() as u32, channels: channels as u16 };
 
         let capacity = ((sample_rate * ring_seconds) as usize).max(4096) * channels;
@@ -403,11 +438,10 @@ impl ProcessTapCapture {
                 AudioHardwareDestroyAggregateDevice(self.aggregate);
                 self.aggregate = 0;
             }
-            if self.tap != 0 {
-                if let Some(functions) = tap_functions() {
-                    (functions.destroy)(self.tap);
+            if let Some(functions) = tap_functions() {
+                for tap in self.taps.drain(..) {
+                    (functions.destroy)(tap);
                 }
-                self.tap = 0;
             }
             if !self.context.is_null() {
                 // IO is stopped, so the counters are final. Dropping the context drops the
@@ -479,21 +513,28 @@ fn object<T: Message>(value: Retained<T>) -> Retained<AnyObject> {
     unsafe { Retained::cast_unchecked(value) }
 }
 
-/// A private aggregate device whose only input is the tap (keys from AudioHardware.h).
-fn create_aggregate_device(tap_uid: &str, aggregate: &mut AudioObjectID) -> Result<(), String> {
+/// A private aggregate device whose only inputs are the taps, in order (keys from
+/// AudioHardware.h).
+fn create_aggregate_device(tap_uids: &[String], aggregate: &mut AudioObjectID) -> Result<(), String> {
     let key = NSString::from_str;
-    let tap_entry = NSDictionary::<NSString, AnyObject>::from_retained_objects(
-        &[&*key("uid"), &*key("drift")],
-        &[object(key(tap_uid)), object(NSNumber::new_i32(1))],
-    );
+    let tap_entries: Vec<Retained<AnyObject>> = tap_uids
+        .iter()
+        .map(|uid| {
+            object(NSDictionary::<NSString, AnyObject>::from_retained_objects(
+                &[&*key("uid"), &*key("drift")],
+                &[object(key(uid)), object(NSNumber::new_i32(1))],
+            ))
+        })
+        .collect();
+    let first = tap_uids.first().ok_or("No tap to record.")?;
     let description = NSDictionary::<NSString, AnyObject>::from_retained_objects(
         &[&*key("name"), &*key("uid"), &*key("private"), &*key("stacked"), &*key("taps")],
         &[
             object(key("RiffStreak Recorder")),
-            object(key(&format!("{tap_uid}.riffstreak-recorder"))),
+            object(key(&format!("{first}.riffstreak-recorder"))),
             object(NSNumber::new_i32(1)),
             object(NSNumber::new_i32(0)),
-            object(NSArray::from_retained_slice(&[object(tap_entry)])),
+            object(NSArray::from_retained_slice(&tap_entries)),
         ],
     );
     check(
@@ -531,8 +572,9 @@ unsafe extern "C" fn io_proc_callback(
         (*input_data).number_buffers as usize,
     );
 
-    // The tap is the device's only input, but should other input streams ever be present they
-    // come first: take the last `channels` channels, whether interleaved or one per buffer.
+    // The taps are the device's only inputs, in stem order, but should other input streams ever
+    // be present they come first: take the last `channels` channels, whether interleaved or one
+    // per buffer.
     let channels = context.channels;
     let mut sources = [(ptr::null::<f32>(), 0usize); MAX_CHANNELS];
     let mut needed = channels;
