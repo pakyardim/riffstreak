@@ -16,9 +16,16 @@ import {
   mergeAttempts,
   type HistoryAttempt,
 } from '../components/history/history-data';
+import { RecordingsSection } from '../components/history/recordings-section';
 import { formatPracticeSeconds, parseDateKey } from '../components/today/format';
 import { useNavigation } from '../navigation';
 import { formatBarRange, formatDuration, formatSpeed } from '../practice/practice-utils';
+import {
+  findKeptRecording,
+  type KeptRecording,
+  recordingApi,
+} from '../practice/recording/recording-api';
+import { keptTakeAudio } from '../practice/recording/use-take-recording';
 import { SessionReportPanel } from '../practice/session-report';
 import { heatColor } from '../practice/ui/tones';
 import type { AttemptDto, PracticeSummaryDto, SongListItemDto } from '../api/songs-api';
@@ -160,7 +167,12 @@ export const HistoryPage: React.FC = () => {
   const [load, setLoad] = useState<Load>({ state: 'loading' });
   const [reloadKey, setReloadKey] = useState(0);
   const [songFilter, setSongFilter] = useState<string>(ALL_SONGS);
-  const [open, setOpen] = useState<{ attempt: HistoryAttempt; report: SessionReport } | null>(null);
+  const [open, setOpen] = useState<{
+    attempt: HistoryAttempt;
+    report: SessionReport;
+    /** The take's audio, when it was kept with "Save Audio". */
+    recording: KeptRecording | null;
+  } | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
 
@@ -198,7 +210,8 @@ export const HistoryPage: React.FC = () => {
     try {
       const full = await songsApi.getAttempt(attempt.songId, attempt.id);
       if (full.report) {
-        setOpen({ attempt, report: full.report });
+        const recording = await findKeptRecording(attempt.songId, full.report.startedAt);
+        setOpen({ attempt, report: full.report, recording });
       } else {
         setOpenError('This attempt has no saved report.');
       }
@@ -245,6 +258,8 @@ export const HistoryPage: React.FC = () => {
     body = (
       <div className="space-y-6">
         {load.summary ? <PracticeTimeChart summary={load.summary} /> : null}
+
+        <RecordingsSection songId={songFilter === ALL_SONGS ? null : songFilter} />
 
         <section>
           <div className="mb-2 flex items-center justify-between gap-3 px-0.5">
@@ -315,8 +330,16 @@ export const HistoryPage: React.FC = () => {
         <SessionReportPanel
           report={open.report}
           songId={open.attempt.songId}
+          songTitle={open.attempt.songTitle}
+          artist={open.attempt.songArtist}
           attemptSaveState="saved"
           attemptError={null}
+          takeAudio={open.recording ? keptTakeAudio(open.recording) : null}
+          onRevealAudio={() => {
+            if (open.recording) {
+              recordingApi.reveal(open.recording.id).catch(() => undefined);
+            }
+          }}
           onRetrySave={() => undefined}
           onTryAgain={() => {
             setOpen(null);

@@ -15,6 +15,7 @@ import {
   Rabbit,
   Repeat,
   RotateCcw,
+  Share,
   Timer,
   Trophy,
   Turtle,
@@ -30,9 +31,13 @@ import {
   formatSpeed,
   tendencyText,
 } from './practice-utils';
+import { TakeAudioCard } from './recording/take-audio-card';
+import { useReportShare } from './share/use-report-share';
 import { AccuracySparkline } from './ui/sparkline';
 import { heatColor, tint } from './ui/tones';
 import { songsApi } from '../api/songs-api';
+import { type RecordingMix, recordingSourceName } from './recording/recording-api';
+import type { TakeAudio } from './recording/use-take-recording';
 import type { AttemptSaveState } from './use-practice-session';
 import type { AttemptDto } from '../api/songs-api';
 import type {
@@ -52,6 +57,9 @@ export interface SessionReportProps {
   report: SessionReport;
   /** Song to load the attempt history for (null = no history). */
   songId: string | null;
+  /** Printed on the shareable report card. */
+  songTitle: string;
+  artist?: string | null;
   /** The take is not in the history yet: "Save" keeps it, closing throws it away. */
   unsaved?: boolean;
   attemptSaveState: AttemptSaveState;
@@ -68,6 +76,14 @@ export interface SessionReportProps {
   /** Loop a section and/or change the speed, then close the report. */
   onPractice: (target: PracticeTarget) => void;
   onCalibrate?: () => void;
+  /**
+   * The take's Logic Pro recording: the one just made (listen, then "Save Audio"), or a kept one
+   * when the report is reopened from History (no `onSaveAudio`).
+   */
+  takeAudio?: TakeAudio | null;
+  onSaveAudio?: (mix: RecordingMix) => void;
+  /** Show the saved recording in Finder. */
+  onRevealAudio?: () => void;
 }
 
 const SUGGESTION_ICONS: Record<SuggestionKind, ReactNode> = {
@@ -310,6 +326,8 @@ const LegendDot: React.FC<{ color: string; children: ReactNode }> = ({ color, ch
 export const SessionReportPanel: React.FC<SessionReportProps> = ({
   report,
   songId,
+  songTitle,
+  artist = null,
   unsaved = false,
   attemptSaveState,
   attemptError,
@@ -320,16 +338,21 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
   onPractice,
   onReviewPass,
   onCalibrate,
+  takeAudio = null,
+  onSaveAudio,
+  onRevealAudio,
 }) => {
   const [history, setHistory] = useState<AttemptDto[] | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const canSave = unsaved && onSave != null;
+  const [sharing, setSharing] = useState(false);
+  const share = useReportShare(report, { songTitle, artist }, sharing, () => setSharing(false));
 
   // Return saves the take (unless a focused button handles the key itself).
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
   useEffect(() => {
-    if (!canSave) {
+    if (!canSave || sharing) {
       return undefined;
     }
     const onKey = (e: KeyboardEvent): void => {
@@ -342,7 +365,7 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [canSave]);
+  }, [canSave, sharing]);
 
   useEffect(() => {
     if (!songId || attemptSaveState === 'saving') {
@@ -396,6 +419,32 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
     report.extras > 0 ? `${report.extras} extra` : null,
   ].filter(Boolean);
 
+  if (sharing) {
+    return (
+      <Sheet
+        open
+        onClose={() => setSharing(false)}
+        width={640}
+        title="Share report"
+        footer={share.footer}
+      >
+        {share.body}
+      </Sheet>
+    );
+  }
+
+  // Share sits on the left; the take's own buttons on the right.
+  const shareButton = (
+    <MacButton
+      className="mr-auto"
+      icon={<Share />}
+      onClick={() => setSharing(true)}
+      title="Make an image of this report to send to friends"
+    >
+      Share
+    </MacButton>
+  );
+
   return (
     <Sheet
       open
@@ -405,9 +454,10 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
       footer={
         canSave ? (
           <>
-            <MacButton className="mr-auto" onClick={onClose} title="Close without saving (Esc)">
+            <MacButton onClick={onClose} title="Close without saving (Esc)">
               Discard
             </MacButton>
+            {shareButton}
             <MacButton
               icon={<RotateCcw />}
               onClick={onTryAgain}
@@ -421,6 +471,7 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
           </>
         ) : (
           <>
+            {shareButton}
             <MacButton onClick={onClose}>Done</MacButton>
             <MacButton variant="prominent" icon={<RotateCcw />} onClick={onTryAgain}>
               Try Again
@@ -458,6 +509,23 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
             </div>
           </div>
         </div>
+
+        {takeAudio ? (
+          <section>
+            <SectionTitle
+              accessory={
+                takeAudio.source ? `From ${recordingSourceName(takeAudio.source)}` : undefined
+              }
+            >
+              Recording
+            </SectionTitle>
+            <TakeAudioCard
+              audio={takeAudio}
+              onSave={onSaveAudio}
+              onReveal={() => onRevealAudio?.()}
+            />
+          </section>
+        ) : null}
 
         <LoopPasses report={report} onReviewPass={onReviewPass} />
 
