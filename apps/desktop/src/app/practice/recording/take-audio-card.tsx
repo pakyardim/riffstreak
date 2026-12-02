@@ -17,9 +17,9 @@ const MIX_OPTIONS: Array<{ value: RecordingMix; label: string; title: string }> 
   {
     value: 'full',
     label: 'With backing',
-    title: 'What you heard: your tone from Logic Pro with the backing track and metronome',
+    title: 'What you heard: your guitar with the backing track and metronome',
   },
-  { value: 'guitar', label: 'Guitar only', title: 'Only your tone from Logic Pro' },
+  { value: 'guitar', label: 'Guitar only', title: 'Only your guitar' },
 ];
 
 /** Where `mix` of the take comes from: the temporary WAV until it is kept, then the kept file. */
@@ -35,9 +35,18 @@ export function takeSource(audio: TakeAudio, mix: RecordingMix): AudioSource {
   };
 }
 
+/** Why a take recorded no audible guitar, and what to check. */
+function silentNote(audio: TakeAudio): string {
+  if (audio.source?.kind === 'input') {
+    return `Nothing audible came from “${audio.source.name}” during this take. Check the device and channel in Settings → Input.`;
+  }
+  return 'Nothing audible came from Logic Pro during this take. Check that Logic Pro plays your tone and that RiffStreak may record system audio (Settings → Take Recording).';
+}
+
 /**
- * Session report: listen to the take's recording (the guitar from Logic Pro, with or without
- * RiffStreak's backing track) and keep it. Unkept takes are deleted after 24 hours.
+ * Session report: listen to the take's recording (the guitar from Logic Pro or the audio input,
+ * with or without RiffStreak's backing track) and keep it. Unkept takes are deleted after 24
+ * hours.
  */
 export const TakeAudioCard: React.FC<TakeAudioCardProps> = ({ audio, onSave, onReveal }) => {
   const player = useAudioPlayer();
@@ -61,8 +70,7 @@ export const TakeAudioCard: React.FC<TakeAudioCardProps> = ({ audio, onSave, onR
 
   let note: string;
   if (audio.silent) {
-    note =
-      'Nothing audible came from Logic Pro during this take. Check that Logic Pro plays your tone and that RiffStreak may record system audio (Settings → Take Recording).';
+    note = silentNote(audio);
   } else if (audio.saved) {
     const withBacking = audio.saved.mix === 'full' ? ', with the backing track' : '';
     note = `Saved as “${audio.saved.fileName}”${withBacking}. Find it under History → Recordings.`;

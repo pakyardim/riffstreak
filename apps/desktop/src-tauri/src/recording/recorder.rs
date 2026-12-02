@@ -3,6 +3,7 @@
 //! The capture side (Core Audio's real-time thread) only pushes interleaved f32 samples into a
 //! lock-free ring; everything that can block (conversion, disk I/O) happens here.
 
+use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -88,6 +89,39 @@ pub struct Recorder {
     started: Instant,
 }
 
+/// Channels written `frames` frames later than they were captured (silence first), e.g. the
+/// backing track of an input recording, so it lines up with the guitar as the player heard it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelDelay {
+    pub channels: std::ops::Range<usize>,
+    pub frames: usize,
+}
+
+/// Applies a `ChannelDelay` to interleaved frames.
+struct DelayLine {
+    channels: std::ops::Range<usize>,
+    line: VecDeque<f32>,
+}
+
+impl DelayLine {
+    fn new(delay: &ChannelDelay) -> Self {
+        Self {
+            channels: delay.channels.clone(),
+            line: VecDeque::from(vec![0.0; delay.frames * delay.channels.len()]),
+        }
+    }
+
+    /// Each delayed channel's sample is swapped for the one `frames` frames earlier.
+    fn apply(&mut self, samples: &mut [f32], frame_channels: usize) {
+        for frame in samples.chunks_exact_mut(frame_channels) {
+            for channel in self.channels.clone() {
+                self.line.push_back(frame[channel]);
+                frame[channel] = self.line.pop_front().unwrap_or(0.0);
+            }
+        }
+    }
+}
+
 impl Recorder {
     /// Creates the WAV file and starts draining `consumer` into it. On error the source is
     /// dropped, which stops it.
@@ -97,12 +131,26 @@ impl Recorder {
         format: CaptureFormat,
         path: PathBuf,
     ) -> io::Result<Self> {
+        Self::start_with_delay(source, consumer, format, path, None)
+    }
+
+    /// `start`, with some channels delayed.
+    pub fn start_with_delay(
+        source: Box<dyn CaptureSource>,
+        consumer: Consumer<f32>,
+        format: CaptureFormat,
+        path: PathBuf,
+        delay: Option<ChannelDelay>,
+    ) -> io::Result<Self> {
+        let channels = usize::from(format.channels);
+        let delay = delay
+            .filter(|d| d.frames > 0 && !d.channels.is_empty() && d.channels.end <= channels)
+            .map(|d| DelayLine::new(&d));
         let wav = WavWriter::create(&path, format.sample_rate, format.channels)?;
         let live = Arc::new(LiveCounters::default());
         let writer = thread::Builder::new().name("riffstreak-recorder".into()).spawn({
             let live = Arc::clone(&live);
-            let channels = usize::from(format.channels);
-            move || drain(consumer, wav, channels, &live)
+            move || drain(consumer, wav, channels, delay, &live)
         })?;
         Ok(Self { source, writer: Some(writer), live, path, format, started: Instant::now() })
     }
@@ -159,9 +207,11 @@ fn drain(
     mut consumer: Consumer<f32>,
     mut wav: WavWriter,
     channels: usize,
+    mut delay: Option<DelayLine>,
     live: &LiveCounters,
 ) -> io::Result<WavSummary> {
     let mut last_header = Instant::now();
+    let mut scratch = Vec::new();
     loop {
         // Read whole frames only, so a frame is never split across the abandoned check below.
         let available = consumer.slots();
@@ -169,7 +219,16 @@ fn drain(
         if samples > 0 {
             let chunk = consumer.read_chunk(samples).expect("these slots are readable");
             let (first, second) = chunk.as_slices();
-            let peak = wav.write_samples(first)?.max(wav.write_samples(second)?);
+            let peak = match delay.as_mut() {
+                None => wav.write_samples(first)?.max(wav.write_samples(second)?),
+                Some(delay) => {
+                    scratch.clear();
+                    scratch.extend_from_slice(first);
+                    scratch.extend_from_slice(second);
+                    delay.apply(&mut scratch, channels);
+                    wav.write_samples(&scratch)?
+                }
+            };
             chunk.commit_all();
             // Peak first: a status() that sees these frames also sees their peak.
             live.recent_peak_bits.fetch_max(peak.to_bits(), Ordering::Relaxed);
@@ -276,6 +335,15 @@ mod tests {
         let at = 44 + 150 * 4;
         assert_eq!(i16::from_le_bytes([bytes[at], bytes[at + 1]]), 16384);
         assert_eq!(i16::from_le_bytes([bytes[at + 2], bytes[at + 3]]), 16384);
+    }
+
+    #[test]
+    fn delays_only_the_chosen_channels() {
+        let mut line = DelayLine::new(&ChannelDelay { channels: 1..2, frames: 2 });
+        let mut frames = [1.0, 10.0, 2.0, 20.0, 3.0, 30.0];
+        line.apply(&mut frames[..4], 2);
+        line.apply(&mut frames[4..], 2); // carries over between chunks
+        assert_eq!(frames, [1.0, 0.0, 2.0, 0.0, 3.0, 10.0]);
     }
 
     #[test]

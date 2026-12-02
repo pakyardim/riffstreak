@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { recordingError, recordingName, takeInfoFromReport } from './recording-api';
+import {
+  recordingError,
+  recordingInputOf,
+  recordingName,
+  recordingSourceName,
+  takeInfoFromReport,
+} from './recording-api';
 import type { SessionReport } from '@riffstreak/practice-engine';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: () => false }));
@@ -45,5 +51,45 @@ describe('recordingError', () => {
     expect(recordingError('Logic Pro is not running.', 'x')).toBe('Logic Pro is not running.');
     expect(recordingError(new Error('boom'), 'x')).toBe('boom');
     expect(recordingError(undefined, 'fallback')).toBe('fallback');
+  });
+});
+
+describe('recordingInputOf', () => {
+  const devices = [
+    { deviceId: 'umc', label: 'UMC202HD 192k' },
+    { deviceId: 'mic', label: 'MacBook Pro Microphone' },
+  ];
+  const stream = (label: string): MediaStream =>
+    ({ getAudioTracks: () => [{ label }] }) as unknown as MediaStream;
+
+  it('names the device the open track really uses', () => {
+    expect(
+      recordingInputOf({
+        mediaStream: stream('MacBook Pro Microphone'),
+        activeDeviceId: 'mic',
+        devices,
+        // The chosen interface is unplugged, so the input fell back to the default.
+        settings: { deviceId: 'umc', channel: 'right' },
+      })
+    ).toEqual({ deviceName: 'MacBook Pro Microphone', channel: 'right' });
+  });
+
+  it('falls back to the chosen device, then to the default input', () => {
+    const closed = { mediaStream: null, activeDeviceId: '', devices };
+    expect(recordingInputOf({ ...closed, settings: { deviceId: 'umc', channel: 'mix' } })).toEqual({
+      deviceName: 'UMC202HD 192k',
+      channel: 'mix',
+    });
+    expect(recordingInputOf({ ...closed, settings: { deviceId: '', channel: 'left' } })).toEqual({
+      deviceName: '',
+      channel: 'left',
+    });
+  });
+});
+
+describe('recordingSourceName', () => {
+  it('names Logic Pro or the input', () => {
+    expect(recordingSourceName({ kind: 'logic' })).toBe('Logic Pro');
+    expect(recordingSourceName({ kind: 'input', name: 'UMC202HD 192k' })).toBe('UMC202HD 192k');
   });
 });

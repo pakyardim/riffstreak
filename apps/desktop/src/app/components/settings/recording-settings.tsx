@@ -19,8 +19,8 @@ function logicState(support: RecordingSupport): string {
 }
 
 /**
- * Take recording: on/off, whether Logic Pro is there to record, and the macOS "System Audio
- * Recording" permission. Only in the desktop app.
+ * Take recording: on/off, whether Logic Pro is there to record (otherwise the audio input is
+ * recorded), and the macOS "System Audio Recording" permission. Only in the desktop app.
  */
 export const RecordingSettingsPanel: React.FC = () => {
   const [enabled, setEnabled] = useState(readTakeRecordingEnabled);
@@ -86,11 +86,11 @@ export const RecordingSettingsPanel: React.FC = () => {
   return (
     <GroupedSection id="settings-recording" title="Take Recording">
       <FormRow
-        label="Record Logic Pro during takes"
-        description="Records your tone from Logic Pro, and the backing track RiffStreak plays, while you play a take. Listen back and keep it with Save Audio in the session report; takes you don't keep are deleted after 24 hours."
+        label="Record takes"
+        description="Records your guitar while you play a take: your tone from Logic Pro when it is open, otherwise the audio input above. The backing track RiffStreak plays is recorded too. Listen back and keep it with Save Audio in the session report; takes you don't keep are deleted after 24 hours."
         control={
           <Switch
-            label="Record Logic Pro during takes"
+            label="Record takes"
             checked={enabled}
             disabled={support != null && !support.supported}
             onChange={(on) => {
@@ -102,7 +102,7 @@ export const RecordingSettingsPanel: React.FC = () => {
       />
       {support && !support.supported ? (
         <SettingsNotice tone="info" asRow>
-          Recording Logic Pro needs macOS 14.2 or later.
+          Recording takes needs macOS 14.2 or later.
         </SettingsNotice>
       ) : null}
       {support?.supported ? (
@@ -112,7 +112,7 @@ export const RecordingSettingsPanel: React.FC = () => {
             description={
               support.logicRunning
                 ? undefined
-                : 'Open Logic Pro before you start a take, with your guitar channel monitoring.'
+                : 'Takes record the audio input instead. To record your tone from Logic Pro, open it before you start a take, with your guitar channel monitoring.'
             }
             control={<SettingsValue>{logicState(support)}</SettingsValue>}
           />
@@ -120,7 +120,7 @@ export const RecordingSettingsPanel: React.FC = () => {
             label="System audio permission"
             description={
               support.permission === 'denied'
-                ? 'Turn on RiffStreak under Screen & System Audio Recording, or takes record silence.'
+                ? 'Turn on RiffStreak under Screen & System Audio Recording to record Logic Pro and the backing track.'
                 : 'macOS asks once whether RiffStreak may record other apps’ sound.'
             }
             control={permissionControl}

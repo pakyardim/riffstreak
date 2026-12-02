@@ -1,10 +1,12 @@
 import React from 'react';
 import { cn } from '@riffstreak/ui-shared';
+import { recordingSourceName } from './recording-api';
 import type { LiveRecording } from './use-take-recording';
 
 /**
- * Small "REC" lamp next to the transport LCD while a take is recorded from Logic Pro. When the
- * recording could not start it stays grey, with the reason in the tooltip.
+ * Small "REC" lamp next to the transport LCD while a take is recorded (from Logic Pro, or the
+ * audio input while Logic Pro is closed). When the recording could not start it stays grey, with
+ * the reason in the tooltip.
  */
 export const RecordingIndicator: React.FC<{ live: LiveRecording; className?: string }> = ({
   live,
@@ -14,11 +16,14 @@ export const RecordingIndicator: React.FC<{ live: LiveRecording; className?: str
     return null;
   }
   const failed = live.state === 'failed';
-  let title = 'Recording Logic Pro. Keep it with Save Audio in the session report.';
+  let title: string;
   if (failed) {
     title = `Not recording: ${live.reason}`;
   } else if (live.state === 'starting') {
     title = 'Starting the recording…';
+  } else {
+    const closed = live.source.kind === 'input' ? ' (Logic Pro is not open)' : '';
+    title = `Recording ${recordingSourceName(live.source)}${closed}. Keep it with Save Audio in the session report.`;
   }
   return (
     <span

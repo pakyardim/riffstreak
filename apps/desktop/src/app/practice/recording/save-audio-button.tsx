@@ -12,8 +12,8 @@ interface SaveAudioButtonProps {
 }
 
 /**
- * Session report footer: keep the Logic Pro recording of this take. Not pressing it leaves the
- * take to expire after 24 hours.
+ * Session report: keep the recording of this take (from Logic Pro or the audio input). Not
+ * pressing it leaves the take to expire after 24 hours.
  */
 export const SaveAudioButton: React.FC<SaveAudioButtonProps> = ({
   audio,
@@ -49,9 +49,9 @@ export const SaveAudioButton: React.FC<SaveAudioButtonProps> = ({
       disabled={audio.silent}
       title={
         audio.silent
-          ? 'Nothing audible came from Logic Pro during this take. Check that Logic Pro is playing your tone and that RiffStreak may record system audio.'
+          ? 'Nothing audible was recorded during this take.'
           : (audio.error ??
-            `Keep the Logic Pro recording of this take (${length}). Otherwise it is deleted after 24 hours.`)
+            `Keep the recording of this take (${length}). Otherwise it is deleted after 24 hours.`)
       }
     >
       Save Audio

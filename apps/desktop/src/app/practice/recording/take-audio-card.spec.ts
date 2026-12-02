@@ -11,6 +11,7 @@ const invokeMock = vi.mocked(invoke);
 const take: TakeAudio = {
   path: '/cache/recordings/session-a-1.wav',
   durationSecs: 30,
+  source: { kind: 'logic' },
   silent: false,
   hasBacking: true,
   saving: false,

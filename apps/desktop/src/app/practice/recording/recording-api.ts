@@ -1,10 +1,12 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import type { InputChannel } from '../../audio/audio-types';
 import type { SessionReport } from '@riffstreak/practice-engine';
 
 /**
  * Take recordings (Tauri commands in src-tauri/src/recording). On macOS the app records what
- * Logic Pro plays during each take (the processed guitar tone). The session report keeps it
- * ("Save Audio": AAC in the app's data folder); takes that are not kept are deleted after 24 hours.
+ * Logic Pro plays during each take (the processed guitar tone), or the app's audio input while
+ * Logic Pro is not running. The session report keeps it ("Save Audio": AAC in the app's data
+ * folder); takes that are not kept are deleted after 24 hours.
  */
 
 export type RecordingPermission = 'authorized' | 'denied' | 'unknown' | 'unsupported';
@@ -24,11 +26,27 @@ export interface RecordingSupport {
   logicPlaying: boolean;
 }
 
+/** Where a take's guitar comes from: Logic Pro, or the audio input (Core Audio's name for it). */
+export type RecordingSource = { kind: 'logic' } | { kind: 'input'; name: string };
+
+/** What the UI calls a take's source: "Logic Pro" or the input's name. */
+export function recordingSourceName(source: RecordingSource): string {
+  return source.kind === 'logic' ? 'Logic Pro' : source.name;
+}
+
+/** The audio input the practice page listens to, recorded while Logic Pro is not running. */
+export interface RecordingInput {
+  /** The input's label as the web view lists it; '' for the system default input. */
+  deviceName: string;
+  channel: InputChannel;
+}
+
 export interface RecordingStarted {
   sessionId: string;
   path: string;
   sampleRate: number;
   channels: number;
+  source: RecordingSource;
 }
 
 export interface RecordingSummary {
@@ -40,7 +58,8 @@ export interface RecordingSummary {
   channels: number;
   peakDb: number;
   droppedFrames: number;
-  /** No audible guitar was recorded (Logic played nothing, or the permission is missing). */
+  source: RecordingSource;
+  /** No audible guitar was recorded (nothing played, or a permission is missing). */
   silent: boolean;
   /** RiffStreak's own output was recorded too, so the take has a 'full' mix. */
   hasBacking: boolean;
@@ -68,6 +87,26 @@ export interface KeptRecording extends TakeInfo {
   mix: RecordingMix;
 }
 
+/** What `recordingInputOf` reads from the shared audio input. */
+export interface ListenedInput {
+  mediaStream: MediaStream | null;
+  /** deviceId of the open input ('' when unknown). */
+  activeDeviceId: string;
+  devices: ReadonlyArray<{ deviceId: string; label: string }>;
+  settings: { deviceId: string; channel: InputChannel };
+}
+
+/**
+ * The input the practice page listens to, for `recordingApi.start`: the open track's label (the
+ * device really in use, also after a fallback to the default), else the chosen device's label.
+ */
+export function recordingInputOf(audio: ListenedInput): RecordingInput {
+  const trackLabel = audio.mediaStream?.getAudioTracks()[0]?.label ?? '';
+  const deviceId = audio.activeDeviceId || audio.settings.deviceId;
+  const listed = deviceId ? audio.devices.find((d) => d.deviceId === deviceId)?.label : undefined;
+  return { deviceName: trackLabel || listed || '', channel: audio.settings.channel };
+}
+
 /** Tauri rejects with the command's error string. */
 export function recordingError(e: unknown, fallback: string): string {
   if (typeof e === 'string' && e) {
@@ -84,8 +123,9 @@ export const recordingApi = {
   requestPermission: (): Promise<RecordingPermission> =>
     invoke<RecordingPermission>('recording_request_permission'),
   openPrivacySettings: (): Promise<void> => invoke<void>('recording_open_privacy_settings'),
-  start: (sessionId: string): Promise<RecordingStarted> =>
-    invoke<RecordingStarted>('recording_start', { sessionId }),
+  /** Records Logic Pro when it runs, otherwise `input` (none: Logic Pro or an error). */
+  start: (sessionId: string, input: RecordingInput | null): Promise<RecordingStarted> =>
+    invoke<RecordingStarted>('recording_start', { sessionId, input }),
   /** Finishes the running recording; null when nothing was recording. */
   stop: (): Promise<RecordingSummary | null> => invoke<RecordingSummary | null>('recording_stop'),
   keep: (path: string, name: string, take: TakeInfo, mix: RecordingMix): Promise<KeptRecording> =>

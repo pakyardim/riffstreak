@@ -44,6 +44,8 @@ import {
   toSongPracticeSettings,
 } from '../practice/practice-utils';
 import {
+  type RecordingInput,
+  recordingInputOf,
   recordingName,
   type RecordingMix,
   takeInfoFromReport,
@@ -565,8 +567,12 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
     settings.mode === 'free' && session.isActive ? (session.followerEvent?.beatId ?? null) : null;
   const { resultsByBeat, resultsVersion } = session;
 
-  // Each take is recorded from Logic Pro (Settings > Take Recording); the report can keep it.
-  const takeRecording = useTakeRecording(session.status, readTakeRecordingEnabled);
+  // Each take is recorded (Settings > Take Recording): Logic Pro, or this page's audio input
+  // while Logic Pro is closed. The report can keep it.
+  const audioRef = useRef(audio);
+  audioRef.current = audio;
+  const takeInput = useCallback((): RecordingInput => recordingInputOf(audioRef.current), []);
+  const takeRecording = useTakeRecording(session.status, readTakeRecordingEnabled, takeInput);
   const { keep: keepTakeAudio, live: liveRecording } = takeRecording;
   // Stable element, so the memoized toolbar only re-renders when the lamp changes.
   const recordingLamp = useMemo(() => <RecordingIndicator live={liveRecording} />, [liveRecording]);

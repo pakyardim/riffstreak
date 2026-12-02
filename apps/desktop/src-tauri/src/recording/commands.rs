@@ -1,4 +1,5 @@
-//! Tauri commands for practice recordings. One recording runs at a time; it records Logic Pro.
+//! Tauri commands for practice recordings. One recording runs at a time; it records Logic Pro, or
+//! the app's audio input while Logic Pro is not running.
 //!
 //! Core Audio setup and the final flush block for a few milliseconds, so the work runs on the
 //! blocking pool instead of the async runtime.
@@ -14,7 +15,7 @@ use tauri::{AppHandle, Manager};
 use super::library::{self, KeptRecording, TakeInfo};
 use super::mix::{self, Mix};
 use super::permission::{self, Permission};
-use super::{CaptureTarget, Recorder, RETENTION};
+use super::{CaptureTarget, InputChoice, Recorder, RETENTION};
 
 /// How long `recording_request_permission` waits for the user to answer the system prompt.
 const PERMISSION_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -26,6 +27,31 @@ pub struct RecordingState(Mutex<Option<ActiveRecording>>);
 pub struct ActiveRecording {
     session_id: String,
     recorder: Recorder,
+    source: TakeSource,
+}
+
+/// Where a take's guitar comes from: `{"kind": "logic"}` or `{"kind": "input", "name": ...}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum TakeSource {
+    /// What Logic Pro plays: the processed tone.
+    Logic,
+    /// The audio input the practice page listens to (named as Core Audio names it), while Logic
+    /// Pro is not running.
+    Input { name: String },
+}
+
+impl ActiveRecording {
+    fn started(&self) -> RecordingStarted {
+        let format = self.recorder.format();
+        RecordingStarted {
+            session_id: self.session_id.clone(),
+            path: self.recorder.path().to_path_buf(),
+            sample_rate: format.sample_rate,
+            channels: format.channels,
+            source: self.source.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -46,6 +72,7 @@ pub struct RecordingStarted {
     path: PathBuf,
     sample_rate: u32,
     channels: u16,
+    source: TakeSource,
 }
 
 #[derive(Debug, Serialize)]
@@ -71,7 +98,9 @@ pub struct RecordingSummary {
     channels: u16,
     peak_db: f64,
     dropped_frames: u64,
-    /// No audible guitar was recorded: Logic played nothing, or the permission is missing.
+    source: TakeSource,
+    /// No audible guitar was recorded: Logic (or the input) played nothing, or a permission is
+    /// missing.
     silent: bool,
     /// RiffStreak's own output (backing track, metronome, count-in) was recorded and audible,
     /// so a "with backing" mix exists.
@@ -144,6 +173,7 @@ fn summarize(active: ActiveRecording) -> Result<RecordingSummary, String> {
         channels: summary.format.channels,
         peak_db: to_db(summary.peak),
         dropped_frames: summary.capture.dropped_frames,
+        source: active.source,
         silent: to_db(stem_peak(&summary.channel_peaks, mix::GUITAR_CHANNELS)) <= SILENCE_DB,
         has_backing: to_db(stem_peak(&summary.channel_peaks, mix::APP_CHANNELS)) > BACKING_MIN_DB,
         path: summary.path,
@@ -201,49 +231,64 @@ pub async fn recording_open_privacy_settings() -> Result<(), String> {
     }
 }
 
-/// Starts recording Logic Pro for `session_id`. Calling it again for the same session returns the
-/// running recording; a recording of another session is finished first (and kept until it
-/// expires like any other).
+/// Starts recording the take `session_id`: what Logic Pro plays while it runs, otherwise the
+/// audio input `input` (the one the practice page listens to). Calling it again for the same
+/// session returns the running recording; a recording of another session is finished first (and
+/// kept until it expires like any other).
 #[tauri::command]
-pub async fn recording_start(app: AppHandle, session_id: String) -> Result<RecordingStarted, String> {
+pub async fn recording_start(
+    app: AppHandle,
+    session_id: String,
+    input: Option<InputChoice>,
+) -> Result<RecordingStarted, String> {
     blocking(move || {
-        if permission::status() == Permission::Denied {
-            return Err("RiffStreak may not record system audio. Allow it in System Settings > \
-                        Privacy & Security > Screen & System Audio Recording."
-                .into());
-        }
         let dir = recordings_dir(&app)?;
         let state = app.state::<RecordingState>();
         let mut slot = state.0.lock().map_err(|_| "Recording state is unavailable.")?;
         if let Some(active) = slot.as_ref().filter(|active| active.session_id == session_id) {
-            let format = active.recorder.format();
-            return Ok(RecordingStarted {
-                session_id,
-                path: active.recorder.path().to_path_buf(),
-                sample_rate: format.sample_rate,
-                channels: format.channels,
-            });
+            return Ok(active.started());
         }
         if let Some(previous) = slot.take() {
             if let Err(err) = summarize(previous) {
                 log::warn!("Finishing the previous recording failed: {err}");
             }
         }
-        // The guitar from Logic Pro, then what RiffStreak plays (backing track, metronome).
-        let stems = [CaptureTarget::logic_pro(), CaptureTarget::this_app()];
-        let recorder = super::start_app_recording(&stems, &dir, &session_id)?;
-        let format = recorder.format();
-        let started = RecordingStarted {
-            session_id: session_id.clone(),
-            path: recorder.path().to_path_buf(),
-            sample_rate: format.sample_rate,
-            channels: format.channels,
-        };
-        *slot = Some(ActiveRecording { session_id, recorder });
+        let active = start_take(&dir, session_id, input.as_ref())?;
+        let started = active.started();
+        *slot = Some(active);
         Ok(started)
     })
     .await
 }
+
+/// The guitar from Logic Pro when it runs, otherwise from `input`; then what RiffStreak plays
+/// (backing track, metronome, count-in) when the permission allows.
+fn start_take(
+    dir: &Path,
+    session_id: String,
+    input: Option<&InputChoice>,
+) -> Result<ActiveRecording, String> {
+    let permission = permission::status();
+    let logic = CaptureTarget::logic_pro();
+    let input = match input {
+        Some(input) if !logic.is_running() => input,
+        _ => {
+            if permission == Permission::Denied {
+                return Err(PERMISSION_DENIED.into());
+            }
+            let stems = [logic, CaptureTarget::this_app()];
+            let recorder = super::start_app_recording(&stems, dir, &session_id)?;
+            return Ok(ActiveRecording { session_id, recorder, source: TakeSource::Logic });
+        }
+    };
+    // Without the permission the input is still recorded, only without the backing track.
+    let backing = (permission != Permission::Denied).then(CaptureTarget::this_app);
+    let (recorder, name) = super::start_input_recording(input, backing.as_ref(), dir, &session_id)?;
+    Ok(ActiveRecording { session_id, recorder, source: TakeSource::Input { name } })
+}
+
+const PERMISSION_DENIED: &str = "RiffStreak may not record system audio. Allow it in System \
+                                 Settings > Privacy & Security > Screen & System Audio Recording.";
 
 /// The running recording, or None.
 #[tauri::command]
@@ -369,5 +414,25 @@ mod tests {
         assert_eq!(to_db(1.0), 0.0);
         assert!((to_db(0.5) - -6.0206).abs() < 1e-3);
         assert_eq!(to_db(1e-9), SILENT_DB);
+    }
+
+    #[test]
+    fn take_sources_serialize_for_the_web_view() {
+        let json = |source: TakeSource| serde_json::to_string(&source).unwrap();
+        assert_eq!(json(TakeSource::Logic), r#"{"kind":"logic"}"#);
+        assert_eq!(
+            json(TakeSource::Input { name: "UMC202HD 192k".into() }),
+            r#"{"kind":"input","name":"UMC202HD 192k"}"#
+        );
+    }
+
+    #[test]
+    fn input_choices_deserialize_from_the_web_view() {
+        let choice: InputChoice =
+            serde_json::from_str(r#"{"deviceName":"UMC202HD 192k","channel":"right"}"#).unwrap();
+        assert_eq!(choice.device_name.as_deref(), Some("UMC202HD 192k"));
+        assert_eq!(choice.channel, super::super::InputChannel::Right);
+        let default: InputChoice = serde_json::from_str(r#"{"deviceName":"","channel":"mix"}"#).unwrap();
+        assert_eq!(default.device_name.as_deref(), Some(""));
     }
 }

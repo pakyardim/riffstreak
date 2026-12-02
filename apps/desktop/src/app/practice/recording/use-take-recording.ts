@@ -3,7 +3,9 @@ import {
   type KeptRecording,
   recordingApi,
   recordingError,
+  type RecordingInput,
   type RecordingMix,
+  type RecordingSource,
   type TakeInfo,
 } from './recording-api';
 import type { PracticeSessionStatus } from '../use-practice-session';
@@ -12,8 +14,8 @@ import type { PracticeSessionStatus } from '../use-practice-session';
 export type LiveRecording =
   | { state: 'off' }
   | { state: 'starting' }
-  | { state: 'recording' }
-  /** Recording was wanted but could not start (Logic Pro closed, no permission, ...). */
+  | { state: 'recording'; source: RecordingSource }
+  /** Recording was wanted but could not start (no permission, input missing, ...). */
   | { state: 'failed'; reason: string };
 
 /** The recording of the last finished take, as the session report offers it. */
@@ -21,6 +23,8 @@ export interface TakeAudio {
   /** Temporary WAV (deleted after 24 hours unless kept). */
   path: string;
   durationSecs: number;
+  /** Where the guitar came from; null for a kept recording (not stored with it). */
+  source: RecordingSource | null;
   silent: boolean;
   /** A 'full' mix (with RiffStreak's backing track) can be played and kept. */
   hasBacking: boolean;
@@ -34,6 +38,7 @@ export function keptTakeAudio(recording: KeptRecording): TakeAudio {
   return {
     path: '',
     durationSecs: recording.durationSecs,
+    source: null,
     silent: false,
     hasBacking: false,
     saving: false,
@@ -85,17 +90,21 @@ function newTakeId(): string {
 }
 
 /**
- * Records Logic Pro for every take while `isEnabled()` (read when each take starts, so a change
- * in Settings applies to the next take): starts with the take, stops when it ends, and hands the
- * finished take's audio to the session report. Calls to the native recorder are queued, so a take
- * that ends while its recording is still starting is stopped right after.
+ * Records every take while `isEnabled()` (read when each take starts, so a change in Settings
+ * applies to the next take): Logic Pro when it runs, otherwise the audio input `input()`. Starts
+ * with the take, stops when it ends, and hands the finished take's audio to the session report.
+ * Calls to the native recorder are queued, so a take that ends while its recording is still
+ * starting is stopped right after.
  */
 export function useTakeRecording(
   status: PracticeSessionStatus,
-  isEnabled: () => boolean
+  isEnabled: () => boolean,
+  input: () => RecordingInput | null
 ): UseTakeRecordingResult {
   const isEnabledRef = useRef(isEnabled);
   isEnabledRef.current = isEnabled;
+  const inputRef = useRef(input);
+  inputRef.current = input;
   const [live, setLive] = useState<LiveRecording>({ state: 'off' });
   const [lastTake, setLastTake] = useState<TakeAudio | null>(null);
   const lastTakeRef = useRef(lastTake);
@@ -133,14 +142,15 @@ export function useTakeRecording(
       const id = newTakeId();
       takeRef.current = id;
       setLive({ state: 'starting' });
+      const takeInput = inputRef.current();
       enqueue(async () => {
         if (takeRef.current !== id) {
           return; // The take already ended.
         }
         try {
-          await recordingApi.start(id);
+          const started = await recordingApi.start(id, takeInput);
           if (mounted.current && takeRef.current === id) {
-            setLive({ state: 'recording' });
+            setLive({ state: 'recording', source: started.source });
           }
         } catch (e) {
           if (mounted.current && takeRef.current === id) {
@@ -163,6 +173,7 @@ export function useTakeRecording(
         setLastTake({
           path: summary.path,
           durationSecs: summary.durationSecs,
+          source: summary.source,
           silent: summary.silent,
           hasBacking: summary.hasBacking,
           saving: false,

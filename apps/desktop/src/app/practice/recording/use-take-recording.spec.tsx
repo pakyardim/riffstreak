@@ -8,7 +8,7 @@ import {
   type UseTakeRecordingResult,
   useTakeRecording,
 } from './use-take-recording';
-import type { RecordingSummary, TakeInfo } from './recording-api';
+import type { RecordingInput, RecordingSource, RecordingSummary, TakeInfo } from './recording-api';
 import type { PracticeSessionStatus } from '../use-practice-session';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: () => true }));
@@ -20,9 +20,16 @@ const invokeMock = vi.mocked(invoke);
 let root: Root | null = null;
 let result: UseTakeRecordingResult;
 let enabled = true;
+const INPUT: RecordingInput = { deviceName: 'UMC202HD 192k', channel: 'left' };
+/** Where the native recorder says the guitar comes from. */
+let source: RecordingSource = { kind: 'logic' };
 
 const Probe: React.FC<{ status: PracticeSessionStatus }> = ({ status }) => {
-  result = useTakeRecording(status, () => enabled);
+  result = useTakeRecording(
+    status,
+    () => enabled,
+    () => INPUT
+  );
   return null;
 };
 
@@ -56,6 +63,7 @@ function summary(sessionId: string, patch: Partial<RecordingSummary> = {}): Reco
     channels: 4,
     peakDb: -12,
     droppedFrames: 0,
+    source,
     silent: false,
     hasBacking: true,
     ...patch,
@@ -68,7 +76,13 @@ function workingRecorder(patch: Partial<RecordingSummary> = {}): void {
   invokeMock.mockImplementation((command, args) => {
     if (command === 'recording_start') {
       started = (args as { sessionId: string }).sessionId;
-      return Promise.resolve({ sessionId: started, path: '', sampleRate: 48_000, channels: 2 });
+      return Promise.resolve({
+        sessionId: started,
+        path: '',
+        sampleRate: 48_000,
+        channels: 2,
+        source,
+      });
     }
     if (command === 'recording_stop') {
       const id = started;
@@ -95,6 +109,7 @@ const TAKE: TakeInfo = {
 
 beforeEach(() => {
   enabled = true;
+  source = { kind: 'logic' };
   invokeMock.mockReset();
 });
 
@@ -124,7 +139,12 @@ describe('useTakeRecording', () => {
     act(() => root?.render(<Probe status="preparing" />));
     expect(result.live).toEqual({ state: 'starting' });
     await settle();
-    expect(result.live).toEqual({ state: 'recording' });
+    expect(result.live).toEqual({ state: 'recording', source: { kind: 'logic' } });
+    // The input goes along, for when Logic Pro is not running.
+    expect(invokeMock).toHaveBeenCalledWith('recording_start', {
+      sessionId: expect.stringMatching(/^take-/),
+      input: INPUT,
+    });
     await render('running');
     await render('finishing');
     expect(result.live).toEqual({ state: 'off' });
@@ -135,6 +155,18 @@ describe('useTakeRecording', () => {
     // The next take starts fresh.
     await render('preparing');
     expect(result.lastTake).toBeNull();
+  });
+
+  it('tells where the guitar was recorded from', async () => {
+    source = { kind: 'input', name: 'UMC202HD 192k' };
+    workingRecorder();
+    await render('idle');
+    await render('preparing');
+    await settle();
+    expect(result.live).toEqual({ state: 'recording', source });
+    await render('finishing');
+    await settle();
+    expect(result.lastTake?.source).toEqual(source);
   });
 
   it('keeps the finished take under the given name, in the chosen mix', async () => {

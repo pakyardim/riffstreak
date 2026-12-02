@@ -4,6 +4,9 @@
 //!   cargo run --example tap_probe -- --list
 //!   cargo run --example tap_probe -- [--bundle com.apple.logic10 | --pid 1234] [--seconds 10] [--out DIR]
 //!       [--also-pid 5678 | --also-web-audio-of 1234]   (a second stem, on channels 3-4)
+//!   cargo run --example tap_probe -- --input "MacBook Pro Microphone" [--channel left] [--also-pid 5678]
+//!       (the input on channels 1-2, the --also stem delayed by the devices' latency on 3-4)
+//!   cargo run --example tap_probe -- --devices
 //!   cargo run --example tap_probe -- --request-permission
 //!
 //! Run from a terminal, macOS asks the terminal app (not RiffStreak) for the permission.
@@ -27,7 +30,11 @@ mod probe {
     use std::thread;
     use std::time::Duration;
 
-    use app_lib::recording::{permission, process_tap, start_app_recording, CaptureTarget};
+    use app_lib::recording::devices::{self, Direction};
+    use app_lib::recording::{
+        permission, process_tap, start_app_recording, start_input_recording, CaptureTarget,
+        InputChannel, InputChoice,
+    };
 
     fn db(peak: f32) -> String {
         if peak > 0.0 {
@@ -44,11 +51,28 @@ mod probe {
         let mut seconds = 10u64;
         let mut dir = std::env::temp_dir().join("riffstreak-tap-probe");
         let mut list = false;
+        let mut list_devices = false;
+        let mut input: Option<InputChoice> = None;
+        let mut channel = InputChannel::Left;
         let mut request = false;
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             match arg.as_str() {
                 "--list" => list = true,
+                "--devices" => list_devices = true,
+                "--input" => {
+                    let name = value()?;
+                    let device_name = (name != "default").then_some(name);
+                    input = Some(InputChoice { device_name, channel: InputChannel::Left });
+                }
+                "--channel" => {
+                    channel = match value()?.as_str() {
+                        "left" => InputChannel::Left,
+                        "right" => InputChannel::Right,
+                        "mix" => InputChannel::Mix,
+                        other => return Err(format!("bad --channel {other}")),
+                    };
+                }
                 "--request-permission" => request = true,
                 "--bundle" => target = CaptureTarget::BundleId(value()?),
                 "--pid" => target = CaptureTarget::Pid(value()?.parse().map_err(|_| "bad --pid")?),
@@ -84,13 +108,39 @@ mod probe {
             return Ok(());
         }
 
-        println!("target:     {target:?}");
-        let mut stems = vec![target];
-        if let Some(also) = also {
-            println!("also:       {also:?}");
-            stems.push(also);
+        if list_devices {
+            for d in devices::devices() {
+                println!(
+                    "  {:<32} in {:>2} ({:5.1} ms)  out {:>2} ({:5.1} ms)  {}",
+                    d.name,
+                    d.input_channels,
+                    devices::latency_secs(d.id, Direction::Input) * 1000.0,
+                    d.output_channels,
+                    devices::latency_secs(d.id, Direction::Output) * 1000.0,
+                    d.uid,
+                );
+            }
+            return Ok(());
         }
-        let recorder = start_app_recording(&stems, &dir, "probe")?;
+
+        let recorder = if let Some(mut input) = input {
+            input.channel = channel;
+            println!("input:      {input:?}");
+            if let Some(also) = &also {
+                println!("also:       {also:?}");
+            }
+            let (recorder, name) = start_input_recording(&input, also.as_ref(), &dir, "probe")?;
+            println!("device:     {name}");
+            recorder
+        } else {
+            println!("target:     {target:?}");
+            let mut stems = vec![target];
+            if let Some(also) = also {
+                println!("also:       {also:?}");
+                stems.push(also);
+            }
+            start_app_recording(&stems, &dir, "probe")?
+        };
         let format = recorder.format();
         println!("format:     {} Hz, {} channel(s)", format.sample_rate, format.channels);
         println!("file:       {}", recorder.path().display());

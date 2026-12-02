@@ -36,7 +36,7 @@ import { useReportShare } from './share/use-report-share';
 import { AccuracySparkline } from './ui/sparkline';
 import { heatColor, tint } from './ui/tones';
 import { songsApi } from '../api/songs-api';
-import type { RecordingMix } from './recording/recording-api';
+import { type RecordingMix, recordingSourceName } from './recording/recording-api';
 import type { TakeAudio } from './recording/use-take-recording';
 import type { AttemptSaveState } from './use-practice-session';
 import type { AttemptDto } from '../api/songs-api';
@@ -512,7 +512,13 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
 
         {takeAudio ? (
           <section>
-            <SectionTitle accessory="From Logic Pro">Recording</SectionTitle>
+            <SectionTitle
+              accessory={
+                takeAudio.source ? `From ${recordingSourceName(takeAudio.source)}` : undefined
+              }
+            >
+              Recording
+            </SectionTitle>
             <TakeAudioCard
               audio={takeAudio}
               onSave={onSaveAudio}
