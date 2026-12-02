@@ -52,7 +52,7 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// Shows the saved file in Finder / Explorer / the file manager (best effort).
-fn reveal(path: &Path) {
+pub(crate) fn reveal(path: &Path) {
     #[cfg(target_os = "macos")]
     let result = Command::new("open").arg("-R").arg(path).spawn();
     #[cfg(target_os = "windows")]

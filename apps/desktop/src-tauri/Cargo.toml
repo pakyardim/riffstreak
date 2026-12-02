@@ -26,3 +26,20 @@ tauri-plugin-log = "2"
 reqwest = { version = "0.12", features = ["json"] }
 bytemuck = "1.14"
 tauri-plugin-sql = { version = "2", features = ["sqlite"] }
+# Lock-free ring between Core Audio's real-time thread and the recording writer thread.
+rtrb = "0.4"
+
+# Practice recording: Core Audio process tap on Logic Pro (src/recording/process_tap.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+  "std",
+  "NSArray",
+  "NSDictionary",
+  "NSObject",
+  "NSString",
+  "NSUUID",
+  "NSValue",
+] }
+block2 = "0.6"
+libc = "0.2"

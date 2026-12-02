@@ -1,0 +1,689 @@
+//! Captures what another app plays (Logic Pro) with a Core Audio process tap (macOS 14.2+).
+//!
+//!   CATapDescription (stereo mixdown of the app's process objects)
+//!     -> AudioHardwareCreateProcessTap
+//!     -> private aggregate device whose only input is the tap
+//!     -> IO proc on the aggregate device: copies the tap's input into a lock-free ring
+//!
+//! The tap is unmuted: the app keeps playing to its own output (the audio interface) while it is
+//! recorded. The IO proc runs on Core Audio's real-time thread, so it only copies samples into
+//! the ring (no locks, allocation or I/O); the recorder's writer thread drains it to disk.
+//!
+//! `AudioHardwareCreateProcessTap` / `AudioHardwareDestroyProcessTap` only exist on macOS 14.2
+//! and later, so they are looked up at run time: linking them directly would stop the app from
+//! launching on older macOS versions. CATapDescription is looked up by name for the same reason.
+//!
+//! Without the "System Audio Recording" permission the tap still runs but delivers silence.
+
+use std::cell::UnsafeCell;
+use std::ffi::c_void;
+use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+
+use objc2::rc::{autoreleasepool, Allocated, Retained};
+use objc2::runtime::{AnyClass, AnyObject};
+use objc2::{msg_send, Message};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSUUID};
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use super::recorder::{CaptureFormat, CaptureSource, CaptureStats};
+
+// ---------------------------------------------------------------------------------------------
+// Core Audio FFI (only what this module uses)
+
+type AudioObjectID = u32;
+type OSStatus = i32;
+
+const fn fourcc(code: &[u8; 4]) -> u32 {
+    (code[0] as u32) << 24 | (code[1] as u32) << 16 | (code[2] as u32) << 8 | code[3] as u32
+}
+
+const SYSTEM_OBJECT: AudioObjectID = 1;
+const SCOPE_GLOBAL: u32 = fourcc(b"glob");
+const ELEMENT_MAIN: u32 = 0;
+const HARDWARE_PROCESS_OBJECT_LIST: u32 = fourcc(b"prs#");
+const PROCESS_PID: u32 = fourcc(b"ppid");
+const PROCESS_BUNDLE_ID: u32 = fourcc(b"pbid");
+const PROCESS_IS_RUNNING_OUTPUT: u32 = fourcc(b"piro");
+const TAP_FORMAT: u32 = fourcc(b"tfmt");
+const DEVICE_NOMINAL_SAMPLE_RATE: u32 = fourcc(b"nsrt");
+const FORMAT_LINEAR_PCM: u32 = fourcc(b"lpcm");
+const FORMAT_FLAG_IS_FLOAT: u32 = 1 << 0;
+
+/// More than a stereo mixdown ever has; bounds the IO proc's per-channel table.
+const MAX_CHANNELS: usize = 8;
+
+#[repr(C)]
+struct AudioObjectPropertyAddress {
+    selector: u32,
+    scope: u32,
+    element: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct AudioStreamBasicDescription {
+    sample_rate: f64,
+    format_id: u32,
+    format_flags: u32,
+    bytes_per_packet: u32,
+    frames_per_packet: u32,
+    bytes_per_frame: u32,
+    channels_per_frame: u32,
+    bits_per_channel: u32,
+    reserved: u32,
+}
+
+#[repr(C)]
+struct AudioBuffer {
+    number_channels: u32,
+    data_byte_size: u32,
+    data: *mut c_void,
+}
+
+/// Variable-length in C: `number_buffers` entries follow, only the first is declared.
+#[repr(C)]
+struct AudioBufferList {
+    number_buffers: u32,
+    buffers: [AudioBuffer; 1],
+}
+
+/// Opaque here: the IO proc never reads the time stamps.
+#[repr(C)]
+struct AudioTimeStamp {
+    _private: [u8; 0],
+}
+
+type AudioDeviceIOProc = unsafe extern "C" fn(
+    device: AudioObjectID,
+    now: *const AudioTimeStamp,
+    input_data: *const AudioBufferList,
+    input_time: *const AudioTimeStamp,
+    output_data: *mut AudioBufferList,
+    output_time: *const AudioTimeStamp,
+    client_data: *mut c_void,
+) -> OSStatus;
+type AudioDeviceIOProcID = Option<AudioDeviceIOProc>;
+
+#[link(name = "CoreAudio", kind = "framework")]
+extern "C" {
+    fn AudioObjectGetPropertyDataSize(
+        object: AudioObjectID,
+        address: *const AudioObjectPropertyAddress,
+        qualifier_size: u32,
+        qualifier: *const c_void,
+        out_size: *mut u32,
+    ) -> OSStatus;
+    fn AudioObjectGetPropertyData(
+        object: AudioObjectID,
+        address: *const AudioObjectPropertyAddress,
+        qualifier_size: u32,
+        qualifier: *const c_void,
+        io_size: *mut u32,
+        out_data: *mut c_void,
+    ) -> OSStatus;
+    fn AudioHardwareCreateAggregateDevice(
+        description: *const c_void,
+        out_device: *mut AudioObjectID,
+    ) -> OSStatus;
+    fn AudioHardwareDestroyAggregateDevice(device: AudioObjectID) -> OSStatus;
+    fn AudioDeviceCreateIOProcID(
+        device: AudioObjectID,
+        io_proc: AudioDeviceIOProc,
+        client_data: *mut c_void,
+        out_id: *mut AudioDeviceIOProcID,
+    ) -> OSStatus;
+    fn AudioDeviceDestroyIOProcID(device: AudioObjectID, id: AudioDeviceIOProcID) -> OSStatus;
+    fn AudioDeviceStart(device: AudioObjectID, id: AudioDeviceIOProcID) -> OSStatus;
+    fn AudioDeviceStop(device: AudioObjectID, id: AudioDeviceIOProcID) -> OSStatus;
+}
+
+type CreateProcessTapFn =
+    unsafe extern "C" fn(description: *mut AnyObject, out_tap: *mut AudioObjectID) -> OSStatus;
+type DestroyProcessTapFn = unsafe extern "C" fn(tap: AudioObjectID) -> OSStatus;
+
+struct TapFunctions {
+    create: CreateProcessTapFn,
+    destroy: DestroyProcessTapFn,
+}
+
+/// The tap functions, or None before macOS 14.2.
+fn tap_functions() -> Option<&'static TapFunctions> {
+    static FUNCTIONS: OnceLock<Option<TapFunctions>> = OnceLock::new();
+    FUNCTIONS
+        .get_or_init(|| unsafe {
+            // CoreAudio is linked (see the extern block), so the default search finds it.
+            let create = libc::dlsym(libc::RTLD_DEFAULT, c"AudioHardwareCreateProcessTap".as_ptr());
+            let destroy = libc::dlsym(libc::RTLD_DEFAULT, c"AudioHardwareDestroyProcessTap".as_ptr());
+            if create.is_null() || destroy.is_null() {
+                return None;
+            }
+            Some(TapFunctions {
+                create: std::mem::transmute::<*mut c_void, CreateProcessTapFn>(create),
+                destroy: std::mem::transmute::<*mut c_void, DestroyProcessTapFn>(destroy),
+            })
+        })
+        .as_ref()
+}
+
+fn tap_description_class() -> Option<&'static AnyClass> {
+    AnyClass::get(c"CATapDescription")
+}
+
+/// This macOS can tap other apps' audio (14.2 or later).
+pub fn is_supported() -> bool {
+    tap_functions().is_some() && tap_description_class().is_some()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Property helpers
+
+fn describe_status(status: OSStatus) -> String {
+    let bytes = (status as u32).to_be_bytes();
+    if bytes.iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
+        format!("'{}'", String::from_utf8_lossy(&bytes))
+    } else {
+        status.to_string()
+    }
+}
+
+fn check(status: OSStatus, what: &str) -> Result<(), String> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(format!("{what} failed (Core Audio error {}).", describe_status(status)))
+    }
+}
+
+fn address(selector: u32) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress { selector, scope: SCOPE_GLOBAL, element: ELEMENT_MAIN }
+}
+
+/// Reads a fixed-size property. `T` must be the property's exact C type.
+fn get_property<T: Copy + Default>(object: AudioObjectID, selector: u32) -> Result<T, OSStatus> {
+    let mut value = T::default();
+    let mut size = std::mem::size_of::<T>() as u32;
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            object,
+            &address(selector),
+            0,
+            ptr::null(),
+            &mut size,
+            (&mut value as *mut T).cast(),
+        )
+    };
+    if status != 0 {
+        return Err(status);
+    }
+    Ok(value)
+}
+
+fn get_object_list(object: AudioObjectID, selector: u32) -> Result<Vec<AudioObjectID>, OSStatus> {
+    let mut size = 0u32;
+    let status =
+        unsafe { AudioObjectGetPropertyDataSize(object, &address(selector), 0, ptr::null(), &mut size) };
+    if status != 0 {
+        return Err(status);
+    }
+    let mut ids = vec![0 as AudioObjectID; size as usize / std::mem::size_of::<AudioObjectID>()];
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            object,
+            &address(selector),
+            0,
+            ptr::null(),
+            &mut size,
+            ids.as_mut_ptr().cast(),
+        )
+    };
+    if status != 0 {
+        return Err(status);
+    }
+    ids.truncate(size as usize / std::mem::size_of::<AudioObjectID>());
+    Ok(ids)
+}
+
+/// Reads a CFString property (returned retained, so it is released here).
+fn get_string(object: AudioObjectID, selector: u32) -> Result<String, OSStatus> {
+    let raw: *mut NSString = get_property::<usize>(object, selector)? as *mut NSString;
+    // SAFETY: CFString is toll-free bridged to NSString and the caller owns the returned +1.
+    Ok(unsafe { Retained::from_raw(raw) }.map(|s| s.to_string()).unwrap_or_default())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Processes
+
+/// A process Core Audio knows about (one that has opened audio).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioProcess {
+    pub object_id: u32,
+    pub pid: i32,
+    /// Empty for command-line tools.
+    pub bundle_id: String,
+    /// The process is currently playing audio to an output device.
+    pub is_running_output: bool,
+}
+
+pub fn list_processes() -> Result<Vec<AudioProcess>, String> {
+    if !is_supported() {
+        return Err("Recording another app needs macOS 14.2 or later.".into());
+    }
+    let ids = get_object_list(SYSTEM_OBJECT, HARDWARE_PROCESS_OBJECT_LIST)
+        .map_err(|status| format!("Could not list audio processes ({}).", describe_status(status)))?;
+    Ok(ids
+        .into_iter()
+        .map(|id| AudioProcess {
+            object_id: id,
+            pid: get_property::<i32>(id, PROCESS_PID).unwrap_or(-1),
+            bundle_id: get_string(id, PROCESS_BUNDLE_ID).unwrap_or_default(),
+            is_running_output: get_property::<u32>(id, PROCESS_IS_RUNNING_OUTPUT)
+                .map(|v| v != 0)
+                .unwrap_or(false),
+        })
+        .collect())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Capture
+
+/// Shared between the IO proc (real-time thread) and the capture owner.
+struct CallbackContext {
+    /// Only touched by the IO proc.
+    producer: UnsafeCell<Producer<f32>>,
+    channels: usize,
+    frames: AtomicU64,
+    dropped_frames: AtomicU64,
+    callbacks: AtomicU64,
+}
+
+// SAFETY: `producer` is only used by the IO proc, which Core Audio never runs concurrently with
+// itself; everything else is atomic.
+unsafe impl Sync for CallbackContext {}
+
+/// A running process tap. Stops and releases every Core Audio object on `stop()` or drop.
+pub struct ProcessTapCapture {
+    tap: AudioObjectID,
+    aggregate: AudioObjectID,
+    io_proc: AudioDeviceIOProcID,
+    running: bool,
+    context: *mut CallbackContext,
+    /// The counters as they were when the context was freed.
+    final_stats: CaptureStats,
+}
+
+// SAFETY: the raw pointer is owned by this value and only freed in `teardown`; the Core Audio
+// calls it makes are thread-safe.
+unsafe impl Send for ProcessTapCapture {}
+
+impl ProcessTapCapture {
+    /// Taps the stereo mixdown of `processes` (Core Audio process object IDs, see
+    /// `list_processes`). The ring holds `ring_seconds` of audio.
+    pub fn start(
+        processes: &[AudioObjectID],
+        ring_seconds: f64,
+    ) -> Result<(Self, Consumer<f32>, CaptureFormat), String> {
+        let functions =
+            tap_functions().ok_or("Recording another app needs macOS 14.2 or later.")?;
+        let class =
+            tap_description_class().ok_or("Recording another app needs macOS 14.2 or later.")?;
+        if processes.is_empty() {
+            return Err("No process to record.".into());
+        }
+
+        let mut capture = Self {
+            tap: 0,
+            aggregate: 0,
+            io_proc: None,
+            running: false,
+            context: ptr::null_mut(),
+            final_stats: CaptureStats::default(),
+        };
+
+        let tap_uid = autoreleasepool(|_| create_tap(functions, class, processes, &mut capture.tap))?;
+
+        let tap_format: AudioStreamBasicDescription = get_property(capture.tap, TAP_FORMAT)
+            .map_err(|status| format!("Reading the tap format failed ({}).", describe_status(status)))?;
+        let channels = tap_format.channels_per_frame as usize;
+        if tap_format.format_id != FORMAT_LINEAR_PCM
+            || tap_format.format_flags & FORMAT_FLAG_IS_FLOAT == 0
+            || tap_format.bits_per_channel != 32
+            || channels == 0
+            || channels > MAX_CHANNELS
+        {
+            return Err(format!("Unsupported tap format: {tap_format:?}"));
+        }
+
+        autoreleasepool(|_| create_aggregate_device(&tap_uid, &mut capture.aggregate))?;
+
+        // The aggregate device clocks the IO proc; it normally runs at the tap's rate.
+        let sample_rate = get_property::<f64>(capture.aggregate, DEVICE_NOMINAL_SAMPLE_RATE)
+            .ok()
+            .filter(|rate| *rate > 0.0)
+            .unwrap_or(tap_format.sample_rate);
+        let format = CaptureFormat { sample_rate: sample_rate.round() as u32, channels: channels as u16 };
+
+        let capacity = ((sample_rate * ring_seconds) as usize).max(4096) * channels;
+        let (producer, consumer) = RingBuffer::new(capacity);
+        capture.context = Box::into_raw(Box::new(CallbackContext {
+            producer: UnsafeCell::new(producer),
+            channels,
+            frames: AtomicU64::new(0),
+            dropped_frames: AtomicU64::new(0),
+            callbacks: AtomicU64::new(0),
+        }));
+
+        let mut io_proc: AudioDeviceIOProcID = None;
+        check(
+            unsafe {
+                AudioDeviceCreateIOProcID(capture.aggregate, io_proc_callback, capture.context.cast(), &mut io_proc)
+            },
+            "Creating the recording callback",
+        )?;
+        capture.io_proc = io_proc;
+        check(unsafe { AudioDeviceStart(capture.aggregate, capture.io_proc) }, "Starting the recording")?;
+        capture.running = true;
+
+        Ok((capture, consumer, format))
+    }
+
+    fn teardown(&mut self) {
+        // Order matters: stop IO before destroying what it reads, free the context last.
+        unsafe {
+            if self.running {
+                AudioDeviceStop(self.aggregate, self.io_proc);
+                self.running = false;
+            }
+            if self.io_proc.is_some() {
+                AudioDeviceDestroyIOProcID(self.aggregate, self.io_proc);
+                self.io_proc = None;
+            }
+            if self.aggregate != 0 {
+                AudioHardwareDestroyAggregateDevice(self.aggregate);
+                self.aggregate = 0;
+            }
+            if self.tap != 0 {
+                if let Some(functions) = tap_functions() {
+                    (functions.destroy)(self.tap);
+                }
+                self.tap = 0;
+            }
+            if !self.context.is_null() {
+                // IO is stopped, so the counters are final. Dropping the context drops the
+                // producer, which tells the writer that the recording ended.
+                self.final_stats = self.stats();
+                drop(Box::from_raw(self.context));
+                self.context = ptr::null_mut();
+            }
+        }
+    }
+}
+
+impl CaptureSource for ProcessTapCapture {
+    fn stats(&self) -> CaptureStats {
+        // SAFETY: the context lives until teardown, which needs `&mut self`.
+        let Some(context) = (unsafe { self.context.as_ref() }) else {
+            return self.final_stats;
+        };
+        CaptureStats {
+            frames: context.frames.load(Ordering::Relaxed),
+            dropped_frames: context.dropped_frames.load(Ordering::Relaxed),
+            callbacks: context.callbacks.load(Ordering::Relaxed),
+        }
+    }
+
+    fn stop(&mut self) {
+        self.teardown();
+    }
+}
+
+impl Drop for ProcessTapCapture {
+    fn drop(&mut self) {
+        self.teardown();
+    }
+}
+
+/// Creates the tap and returns its UID. `tap` is set as soon as the tap exists, so the caller's
+/// teardown destroys it if a later step fails.
+fn create_tap(
+    functions: &TapFunctions,
+    class: &AnyClass,
+    processes: &[AudioObjectID],
+    tap: &mut AudioObjectID,
+) -> Result<String, String> {
+    let numbers: Vec<Retained<NSNumber>> = processes.iter().map(|&id| NSNumber::new_u32(id)).collect();
+    let processes = NSArray::from_retained_slice(&numbers);
+    let description: Retained<AnyObject> = unsafe {
+        let allocated: Allocated<AnyObject> = msg_send![class, alloc];
+        let description: Option<Retained<AnyObject>> =
+            msg_send![allocated, initStereoMixdownOfProcesses: &*processes];
+        description.ok_or("Could not describe the tap.")?
+    };
+    unsafe {
+        let name = NSString::from_str("RiffStreak practice recording");
+        let _: () = msg_send![&*description, setName: &*name];
+        // Only this process sees the tap. Mute behavior stays at the default (unmuted).
+        let _: () = msg_send![&*description, setPrivate: true];
+    }
+    let uid: Retained<NSUUID> = unsafe { msg_send![&*description, UUID] };
+    check(
+        unsafe { (functions.create)(Retained::as_ptr(&description) as *mut AnyObject, tap) },
+        "Creating the audio tap",
+    )?;
+    Ok(uid.UUIDString().to_string())
+}
+
+fn object<T: Message>(value: Retained<T>) -> Retained<AnyObject> {
+    // SAFETY: every Objective-C object is an AnyObject.
+    unsafe { Retained::cast_unchecked(value) }
+}
+
+/// A private aggregate device whose only input is the tap (keys from AudioHardware.h).
+fn create_aggregate_device(tap_uid: &str, aggregate: &mut AudioObjectID) -> Result<(), String> {
+    let key = NSString::from_str;
+    let tap_entry = NSDictionary::<NSString, AnyObject>::from_retained_objects(
+        &[&*key("uid"), &*key("drift")],
+        &[object(key(tap_uid)), object(NSNumber::new_i32(1))],
+    );
+    let description = NSDictionary::<NSString, AnyObject>::from_retained_objects(
+        &[&*key("name"), &*key("uid"), &*key("private"), &*key("stacked"), &*key("taps")],
+        &[
+            object(key("RiffStreak Recorder")),
+            object(key(&format!("{tap_uid}.riffstreak-recorder"))),
+            object(NSNumber::new_i32(1)),
+            object(NSNumber::new_i32(0)),
+            object(NSArray::from_retained_slice(&[object(tap_entry)])),
+        ],
+    );
+    check(
+        unsafe {
+            // NSDictionary is toll-free bridged to CFDictionary.
+            AudioHardwareCreateAggregateDevice(Retained::as_ptr(&description).cast(), aggregate)
+        },
+        "Creating the recording device",
+    )
+}
+
+/// Copies the tap's channels from the input buffer list into the ring, interleaved.
+///
+/// Runs on Core Audio's real-time thread: no locks, allocation, I/O or panics.
+unsafe extern "C" fn io_proc_callback(
+    _device: AudioObjectID,
+    _now: *const AudioTimeStamp,
+    input_data: *const AudioBufferList,
+    _input_time: *const AudioTimeStamp,
+    _output_data: *mut AudioBufferList,
+    _output_time: *const AudioTimeStamp,
+    client_data: *mut c_void,
+) -> OSStatus {
+    let Some(context) = (client_data as *const CallbackContext).as_ref() else {
+        return 0;
+    };
+    context.callbacks.fetch_add(1, Ordering::Relaxed);
+    if input_data.is_null() {
+        return 0;
+    }
+    // From the raw pointer (not a reference to the one-element struct), since the buffers run
+    // past the declared array.
+    let buffers = std::slice::from_raw_parts(
+        ptr::addr_of!((*input_data).buffers).cast::<AudioBuffer>(),
+        (*input_data).number_buffers as usize,
+    );
+
+    // The tap is the device's only input, but should other input streams ever be present they
+    // come first: take the last `channels` channels, whether interleaved or one per buffer.
+    let channels = context.channels;
+    let mut sources = [(ptr::null::<f32>(), 0usize); MAX_CHANNELS];
+    let mut needed = channels;
+    let mut frames = usize::MAX;
+    for buffer in buffers.iter().rev() {
+        if needed == 0 {
+            break;
+        }
+        let buffer_channels = buffer.number_channels as usize;
+        if buffer_channels == 0 || buffer.data.is_null() {
+            continue;
+        }
+        frames = frames.min(buffer.data_byte_size as usize / (4 * buffer_channels));
+        let base = buffer.data as *const f32;
+        for channel in (0..buffer_channels).rev() {
+            if needed == 0 {
+                break;
+            }
+            needed -= 1;
+            sources[needed] = (base.add(channel), buffer_channels);
+        }
+    }
+    if needed > 0 || frames == 0 || frames == usize::MAX {
+        return 0;
+    }
+
+    let producer = &mut *context.producer.get();
+    let writable = frames.min(producer.slots() / channels);
+    if writable < frames {
+        context.dropped_frames.fetch_add((frames - writable) as u64, Ordering::Relaxed);
+    }
+    if writable > 0 {
+        if let Ok(chunk) = producer.write_chunk_uninit(writable * channels) {
+            let sources = &sources;
+            chunk.fill_from_iter((0..writable).flat_map(move |frame| {
+                (0..channels).map(move |channel| {
+                    let (base, stride) = sources[channel];
+                    *base.add(frame * stride)
+                })
+            }));
+        }
+        context.frames.fetch_add(writable as u64, Ordering::Relaxed);
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fourcc_matches_core_audio_constants() {
+        // kAudioHardwarePropertyProcessObjectList = 'prs#' = 0x70727323
+        assert_eq!(HARDWARE_PROCESS_OBJECT_LIST, 0x7072_7323);
+        assert_eq!(SCOPE_GLOBAL, 0x676c_6f62);
+    }
+
+    #[test]
+    fn status_codes_print_as_four_char_codes_when_readable() {
+        assert_eq!(describe_status(fourcc(b"who?") as i32), "'who?'");
+        assert_eq!(describe_status(-50), "-50");
+    }
+
+    #[test]
+    fn struct_layouts_match_the_c_headers() {
+        assert_eq!(std::mem::size_of::<AudioStreamBasicDescription>(), 40);
+        assert_eq!(std::mem::size_of::<AudioBuffer>(), 16);
+        assert_eq!(std::mem::offset_of!(AudioBufferList, buffers), 8);
+    }
+
+    /// Feeds the IO proc a non-interleaved stereo buffer list, as Core Audio would.
+    #[test]
+    fn io_proc_interleaves_non_interleaved_input() {
+        let (producer, mut consumer) = RingBuffer::new(64);
+        let context = CallbackContext {
+            producer: UnsafeCell::new(producer),
+            channels: 2,
+            frames: AtomicU64::new(0),
+            dropped_frames: AtomicU64::new(0),
+            callbacks: AtomicU64::new(0),
+        };
+        let mut left = [0.1_f32, 0.2, 0.3];
+        let mut right = [-0.1_f32, -0.2, -0.3];
+        #[repr(C)]
+        struct TwoBuffers {
+            number_buffers: u32,
+            buffers: [AudioBuffer; 2],
+        }
+        let list = TwoBuffers {
+            number_buffers: 2,
+            buffers: [
+                AudioBuffer { number_channels: 1, data_byte_size: 12, data: left.as_mut_ptr().cast() },
+                AudioBuffer { number_channels: 1, data_byte_size: 12, data: right.as_mut_ptr().cast() },
+            ],
+        };
+        let status = unsafe {
+            io_proc_callback(
+                0,
+                ptr::null(),
+                (&list as *const TwoBuffers).cast(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null(),
+                (&context as *const CallbackContext as *mut CallbackContext).cast(),
+            )
+        };
+        assert_eq!(status, 0);
+        let samples: Vec<f32> = std::iter::from_fn(|| consumer.pop().ok()).collect();
+        assert_eq!(samples, vec![0.1, -0.1, 0.2, -0.2, 0.3, -0.3]);
+        assert_eq!(context.frames.load(Ordering::Relaxed), 3);
+    }
+
+    /// An extra (non-tap) input stream before the tap is skipped; a full ring drops whole frames.
+    #[test]
+    fn io_proc_takes_the_last_channels_and_counts_drops() {
+        let (producer, mut consumer) = RingBuffer::new(4); // room for 2 stereo frames
+        let context = CallbackContext {
+            producer: UnsafeCell::new(producer),
+            channels: 2,
+            frames: AtomicU64::new(0),
+            dropped_frames: AtomicU64::new(0),
+            callbacks: AtomicU64::new(0),
+        };
+        let mut other = [9.0_f32; 3];
+        let mut tap = [0.1_f32, -0.1, 0.2, -0.2, 0.3, -0.3]; // interleaved stereo
+        #[repr(C)]
+        struct TwoBuffers {
+            number_buffers: u32,
+            buffers: [AudioBuffer; 2],
+        }
+        let list = TwoBuffers {
+            number_buffers: 2,
+            buffers: [
+                AudioBuffer { number_channels: 1, data_byte_size: 12, data: other.as_mut_ptr().cast() },
+                AudioBuffer { number_channels: 2, data_byte_size: 24, data: tap.as_mut_ptr().cast() },
+            ],
+        };
+        unsafe {
+            io_proc_callback(
+                0,
+                ptr::null(),
+                (&list as *const TwoBuffers).cast(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null(),
+                (&context as *const CallbackContext as *mut CallbackContext).cast(),
+            );
+        }
+        let samples: Vec<f32> = std::iter::from_fn(|| consumer.pop().ok()).collect();
+        assert_eq!(samples, vec![0.1, -0.1, 0.2, -0.2]);
+        assert_eq!(context.frames.load(Ordering::Relaxed), 2);
+        assert_eq!(context.dropped_frames.load(Ordering::Relaxed), 1);
+    }
+}

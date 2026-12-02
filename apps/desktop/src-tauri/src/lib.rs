@@ -1,5 +1,6 @@
 use reqwest::Client;
 
+pub mod recording;
 mod share;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -7,6 +8,7 @@ pub fn run() {
   tauri::Builder::default()
     // Local data mode: songs and practice history in a SQLite file in the app config folder.
     .plugin(tauri_plugin_sql::Builder::default().build())
+    .manage(recording::commands::RecordingState::default())
     .setup(|app| {
       if cfg!(debug_assertions) {
         app.handle().plugin(
@@ -15,12 +17,26 @@ pub fn run() {
             .build(),
         )?;
       }
+      // Practice recordings the user did not keep expire after 24 hours.
+      recording::commands::delete_stale_on_startup(app.handle());
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
       stream_audio_chunk,
       share::save_share_image,
-      share::copy_share_image
+      share::copy_share_image,
+      recording::commands::recording_support,
+      recording::commands::recording_request_permission,
+      recording::commands::recording_open_privacy_settings,
+      recording::commands::recording_start,
+      recording::commands::recording_status,
+      recording::commands::recording_stop,
+      recording::commands::recording_keep,
+      recording::commands::recording_list,
+      recording::commands::recording_audio,
+      recording::commands::recording_take_audio,
+      recording::commands::recording_reveal,
+      recording::commands::recording_delete
     ])
     .run(tauri::generate_context!())
     .expect("error while running tauri application");

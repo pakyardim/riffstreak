@@ -31,10 +31,12 @@ import {
   formatSpeed,
   tendencyText,
 } from './practice-utils';
+import { TakeAudioCard } from './recording/take-audio-card';
 import { useReportShare } from './share/use-report-share';
 import { AccuracySparkline } from './ui/sparkline';
 import { heatColor, tint } from './ui/tones';
 import { songsApi } from '../api/songs-api';
+import type { TakeAudio } from './recording/use-take-recording';
 import type { AttemptSaveState } from './use-practice-session';
 import type { AttemptDto } from '../api/songs-api';
 import type {
@@ -73,6 +75,14 @@ export interface SessionReportProps {
   /** Loop a section and/or change the speed, then close the report. */
   onPractice: (target: PracticeTarget) => void;
   onCalibrate?: () => void;
+  /**
+   * The take's Logic Pro recording: the one just made (listen, then "Save Audio"), or a kept one
+   * when the report is reopened from History (no `onSaveAudio`).
+   */
+  takeAudio?: TakeAudio | null;
+  onSaveAudio?: () => void;
+  /** Show the saved recording in Finder. */
+  onRevealAudio?: () => void;
 }
 
 const SUGGESTION_ICONS: Record<SuggestionKind, ReactNode> = {
@@ -327,6 +337,9 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
   onPractice,
   onReviewPass,
   onCalibrate,
+  takeAudio = null,
+  onSaveAudio,
+  onRevealAudio,
 }) => {
   const [history, setHistory] = useState<AttemptDto[] | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -419,6 +432,7 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
     );
   }
 
+  // Share sits on the left; the take's own buttons on the right.
   const shareButton = (
     <MacButton
       className="mr-auto"
@@ -494,6 +508,17 @@ export const SessionReportPanel: React.FC<SessionReportProps> = ({
             </div>
           </div>
         </div>
+
+        {takeAudio ? (
+          <section>
+            <SectionTitle accessory="From Logic Pro">Recording</SectionTitle>
+            <TakeAudioCard
+              audio={takeAudio}
+              onSave={onSaveAudio}
+              onReveal={() => onRevealAudio?.()}
+            />
+          </section>
+        ) : null}
 
         <LoopPasses report={report} onReviewPass={onReviewPass} />
 

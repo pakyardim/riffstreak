@@ -43,6 +43,10 @@ import {
   sameSettings,
   toSongPracticeSettings,
 } from '../practice/practice-utils';
+import { recordingName, takeInfoFromReport } from '../practice/recording/recording-api';
+import { RecordingIndicator } from '../practice/recording/recording-indicator';
+import { readTakeRecordingEnabled } from '../practice/recording/recording-settings';
+import { useTakeRecording } from '../practice/recording/use-take-recording';
 import { SessionReportPanel } from '../practice/session-report';
 import { NoticeBar } from '../practice/ui/notice-bar';
 import { useAlphaTabPlayback } from '../practice/use-alphatab-playback';
@@ -557,8 +561,23 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
     settings.mode === 'free' && session.isActive ? (session.followerEvent?.beatId ?? null) : null;
   const { resultsByBeat, resultsVersion } = session;
 
+  // Each take is recorded from Logic Pro (Settings > Take Recording); the report can keep it.
+  const takeRecording = useTakeRecording(session.status, readTakeRecordingEnabled);
+  const { keep: keepTakeAudio, live: liveRecording } = takeRecording;
+  // Stable element, so the memoized toolbar only re-renders when the lamp changes.
+  const recordingLamp = useMemo(() => <RecordingIndicator live={liveRecording} />, [liveRecording]);
+  const artist = song.artist || summary.artist || null;
+
   // Loop takes: one pass of the report shown on the tab (the report is hidden meanwhile).
   const report = session.report;
+  const saveTakeAudio = useCallback(() => {
+    if (report) {
+      keepTakeAudio(
+        recordingName(song.title, report.startedAt),
+        takeInfoFromReport(report, { id: song.id, title: song.title, artist })
+      );
+    }
+  }, [report, keepTakeAudio, song.id, song.title, artist]);
   const [reviewPass, setReviewPass] = useState<number | null>(null);
   useEffect(() => setReviewPass(null), [report]);
   const reviewPasses = useMemo(
@@ -635,7 +654,6 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
       ? `Attempt not saved: ${session.attemptError}`
       : null);
 
-  const artist = song.artist || summary.artist || null;
   const subtitle = [
     artist,
     FORMAT_LABELS[data.format],
@@ -706,6 +724,7 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
             : null
         }
         followerBarNumber={followerBarNumber}
+        lcdAccessory={recordingLamp}
       />
 
       {banner && !bannerDismissed ? (
@@ -800,6 +819,9 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
           onPractice={onPractice}
           onReviewPass={reviewPasses.length > 1 ? setReviewPass : undefined}
           onCalibrate={openSettings}
+          takeAudio={takeRecording.lastTake}
+          onSaveAudio={saveTakeAudio}
+          onRevealAudio={takeRecording.reveal}
         />
       ) : null}
     </div>

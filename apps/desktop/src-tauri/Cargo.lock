@@ -85,9 +85,14 @@ checksum = "a23eb6b1614318a8071c9b2521f36b424b2c83db5eb3a0fead4a6c0809af6e61"
 name = "app"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "bytemuck",
+ "libc",
  "log",
+ "objc2",
+ "objc2-foundation",
  "reqwest 0.12.28",
+ "rtrb",
  "serde",
  "serde_json",
  "tauri",
@@ -3176,6 +3181,12 @@ dependencies = [
  "subtle",
  "zeroize",
 ]
+
+[[package]]
+name = "rtrb"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5974e397833d890f2f74963408e0d4a6cd8eda2f6a445ae06750291b5d7a997e"
 
 [[package]]
 name = "rust_decimal"

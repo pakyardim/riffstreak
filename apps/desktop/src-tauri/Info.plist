@@ -4,5 +4,7 @@
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Riffstreak needs access to your microphone to listen to your guitar playing.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Riffstreak records what Logic Pro plays during practice so you can keep the session as audio. Recordings you don't keep are deleted after 24 hours.</string>
 </dict>
 </plist>

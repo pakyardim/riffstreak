@@ -72,6 +72,8 @@ export interface PracticeToolbarProps {
   liveAccuracyPct?: number | null;
   /** LCD: free-mode follower bar (1-based). */
   followerBarNumber?: number | null;
+  /** Shown right of the LCD (the take recording's REC lamp). */
+  lcdAccessory?: ReactNode;
 }
 
 const MODE_HINTS: Record<PracticeMode, string> = {
@@ -106,6 +108,7 @@ const PracticeToolbarImpl: React.FC<PracticeToolbarProps> = ({
   score = null,
   liveAccuracyPct = null,
   followerBarNumber = null,
+  lcdAccessory = null,
 }) => {
   const active =
     status === 'preparing' ||
@@ -266,7 +269,7 @@ const PracticeToolbarImpl: React.FC<PracticeToolbarProps> = ({
           </MacButton>
         </div>
 
-        <div className="flex min-w-0 flex-1 justify-center">
+        <div className="flex min-w-0 flex-1 items-center justify-center gap-2">
           <TransportLcd
             api={api}
             score={score}
@@ -275,6 +278,7 @@ const PracticeToolbarImpl: React.FC<PracticeToolbarProps> = ({
             followerBarNumber={free && active ? followerBarNumber : null}
             fallbackBarNumber={loopFrom}
           />
+          {lcdAccessory}
         </div>
 
         <SegmentedControl<PracticeMode>
