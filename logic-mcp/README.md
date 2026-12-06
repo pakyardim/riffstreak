@@ -22,9 +22,12 @@ cd logic-mcp
 ./install.sh
 ```
 
-Bu komut bağımlılıkları kurar, derler, testleri çalıştırır ve **Gitar Tonu** uygulamasını
-`~/Applications` klasörüne ve Masaüstüne ekler. Uygulamayı açınca tarayıcıda
-<http://127.0.0.1:4848> açılır.
+Bu komut bağımlılıkları kurar, derler, testleri çalıştırır ve RiffStreak'in Gitar Tonu'nu
+başlatabilmesi için `~/Library/Application Support/logic-mcp/launch.json` dosyasını yazar.
+Gitar Tonu, **RiffStreak** masaüstü uygulamasının içinde, kenar çubuğundaki **Guitar Tone**
+sayfasında (⌘T) açılır. RiffStreak açılınca Gitar Tonu sunucusunu (<http://127.0.0.1:4848>)
+kendisi başlatır, kapanınca durdurur. RiffStreak'i olmadan, tarayıcıda açılan ayrı bir uygulama
+istersen: `./install.sh --app`.
 
 İlk açılışta **Ayarlar** sekmesine bak. Kontrollerin hepsi ✓ olmalı. Değilse yolları oradan düzelt:
 
@@ -33,11 +36,17 @@ Bu komut bağımlılıkları kurar, derler, testleri çalıştırır ve **Gitar 
 | Claude Code yolu | `~/.local/bin/claude` (bulunamazsa `PATH`'teki `claude`) |
 | Model | boş: Claude Code'un varsayılanı |
 | Ton klasörü | `~/Music/Audio Music Apps/Channel Strip Settings/Track` |
+| Parça klasörü | `~/Music/Riffstreak` |
 | Logic Pro | `/Applications/Logic Pro.app` |
 | Port | `4848` |
 
-Ayarlar, eklediğin gitarlar ve akortlar repoda değil, her Mac'te
-`~/Library/Application Support/logic-mcp/` altında tutulur. Yani `git pull` bunları ezmez.
+Ayarlar, eklediğin gitarlar ve akortlar, tonların gitar ayarları (`tones.json`) ve Python ortamı
+repoda değil, her Mac'te `~/Library/Application Support/logic-mcp/` altında tutulur. Yani
+`git pull` bunları ezmez.
+
+Repo `~/Documents` altındaysa macOS ilk açılışta "RiffStreak, Belgeler klasörüne erişmek istiyor"
+diye sorar (RiffStreak her yeniden derlendiğinde tekrar sorabilir). İzin vermezsen Guitar Tone
+sayfası açılmaz.
 
 ## Kullanım
 
@@ -48,6 +57,37 @@ Ayarlar, eklediğin gitarlar ve akortlar repoda değil, her Mac'te
 4. Aynı sohbette "gain'i biraz düşür" gibi düzeltmeler isteyebilirsin. **Yeni** yeni bir ton başlatır.
 
 Claude her tonun sonunda hangi manyetiği ve volume/tone ayarını kullanacağını da önerir.
+Bu ayarlar tonla birlikte kaydedilir.
+
+### Tonlar
+
+Ton klasöründeki bütün tonlar burada listelenir. Bir tona tıklayınca o tonu hangi manyetik,
+volume ve tone ayarıyla çalacağını, ipuçlarını, zinciri, akortları ve Claude'un cevabının
+tamamını görürsün. Ayarı **Ayarı düzenle** ile kendin de değiştirebilirsin. Bu özellikten önce
+kurulmuş tonlar için **Eski sohbetlerden al**, eski Gitar Tonu sohbetlerini tarar ve
+ayarları oradan çıkarır. Kayıtlar `tones.json` dosyasında tutulur, `.cst` dosyalarına dokunulmaz.
+
+### Parçalar (Parça Hazırla)
+
+Sanatçıyı ve parçayı yaz, **İndir**'e bas. Parçanın stüdyo kaydı YouTube'da aranır ve MP3 olarak
+`~/Music/Riffstreak/<Sanatçı - Parça>/` klasörüne iner (yanında `song.json`). Yanlış kayıt
+seçildiyse diğer adaylardan birinin linkini yapıştırıp tekrar indir. Gitarı Logic'te ayır:
+bölgeye sağ tıkla → **Stem Splitter**. İndirilemezse MP3'ü klasöre kendin koyman yeterli.
+Sohbette "MP3'ü de indir" demen de olur. `yt-dlp` ve `ffmpeg` gerekir, `./install.sh` bunları
+Homebrew ile kurar. İndirilen parçalar kişisel pratik içindir, paylaşma.
+
+### Ton Karşılaştır
+
+Ton referanstan farklı geliyorsa, referans gitarı (Stem Splitter'ın gitar stemi) ve aynı bölümü
+kendi tonunla çaldığın kaydı **Ton** sekmesindeki sohbete sürükle. Kısa bir take yeterli,
+referans içindeki yeri otomatik bulunur. Claude farkı ölçer (bantlar, alt bölge sönümü,
+distortion yoğunluğu, sıkıştırma, gate, stereo genişlik) ve tonu buna göre günceller. Rapor ve
+fark grafiği `~/Library/Application Support/logic-mcp/compare/` altına yazılır. Analiz,
+`./install.sh`'in kurduğu Python ortamında (numpy, matplotlib) çalışır. Elle çalıştırmak için:
+
+```sh
+~/Library/Application\ Support/logic-mcp/venv/bin/python analysis/compare_tone.py referans.wav benimki.wav --out rapor/
+```
 
 **Gitarlar ve akortlar** sekmesinden kendi gitarını (tel sayısı, manyetikler, aktif/pasif,
 kontroller) ve akortlarını ekleyebilirsin. Transpose, 6. tele göre hesaplanır.
@@ -73,7 +113,11 @@ cd logic-mcp && npm ci && npm run build
 ## Nasıl çalışıyor
 
 - `src/server.ts`: MCP sunucusu. Araçlar: `list_guitars`, `list_plugins`, `describe_plugin`,
-  `describe_gojira`, `build_tone`.
+  `describe_gojira`, `build_tone`, `guitar_settings`, `list_tones`, `prepare_song`, `list_songs`,
+  `compare_tone`.
+- `src/tones.ts`: her tonun gitar ayarları ve notları (`tones.json`), eski sohbetlerden içe aktarma.
+- `src/songs.ts`: Parça Hazırla (yt-dlp ile arama ve MP3 indirme, `song.json`).
+- `src/compare.ts` + `analysis/compare_tone.py`: Ton Karşılaştır.
 - `src/app.ts` + `ui/`: yerel uygulama. Sohbeti `claude -p` ile bu MCP sunucusuna bağlı
   çalıştırır.
 - `src/cst.ts`: `.cst` dosyaları art arda dizilmiş bloklardan (chunk) oluşur ve her plugin bir
@@ -86,5 +130,5 @@ cd logic-mcp && npm ci && npm run build
 - `research/`: formatı çözmek için kullanılan Python betikleri.
 
 ```sh
-npm test    # 5 test: format, katalog, transpose, ton üretimi, gitar/akort kütüphanesi
+npm test    # 9 test: format, katalog, transpose, ton üretimi, gitar/akort kütüphanesi, gitar ayarları, parça arama
 ```

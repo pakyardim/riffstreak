@@ -1,6 +1,6 @@
 /**
  * Per-user settings and data, kept outside the repo so every Mac has its own:
- * ~/Library/Application Support/logic-mcp/{config,guitars,tunings}.json
+ * ~/Library/Application Support/logic-mcp/{config,guitars,tunings,tones}.json
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -18,6 +18,8 @@ export interface Config {
   model: string;
   /** Where tones are written; Logic lists this folder in the channel strip Setting menu. */
   trackDir: string;
+  /** Parça Hazırla: one folder per song (audio, song.json). */
+  songsDir: string;
   /** Logic Pro application, for its plug-in settings and factory channel strips. */
   logicApp: string;
   /** Port of the local app. */
@@ -41,13 +43,14 @@ export const DEFAULTS = (): Config => ({
   claudePath: findClaude(),
   model: "",
   trackDir: join(homedir(), "Music/Audio Music Apps/Channel Strip Settings/Track"),
+  songsDir: join(homedir(), "Music/Riffstreak"),
   logicApp: "/Applications/Logic Pro.app",
   port: 4848,
   guitarId: "",
   tuningId: "",
 });
 
-function readJson<T>(name: string, fallback: T): T {
+export function readJsonFile<T>(name: string, fallback: T): T {
   const file = join(DATA_DIR, name);
   if (!existsSync(file)) return fallback;
   try {
@@ -63,7 +66,7 @@ export function writeJson(name: string, value: unknown) {
 }
 
 export function loadConfig(): Config {
-  return { ...DEFAULTS(), ...readJson<Partial<Config>>("config.json", {}) };
+  return { ...DEFAULTS(), ...readJsonFile<Partial<Config>>("config.json", {}) };
 }
 
 export function saveConfig(patch: Partial<Config>): Config {
@@ -72,4 +75,4 @@ export function saveConfig(patch: Partial<Config>): Config {
   return next;
 }
 
-export const userData = <T>(name: string): T[] => readJson<T[]>(name, []);
+export const userData = <T>(name: string): T[] => readJsonFile<T[]>(name, []);

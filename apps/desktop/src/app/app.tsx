@@ -9,6 +9,7 @@ import { HomePage } from './pages/home-page';
 import { LibraryPage } from './pages/library-page';
 import { SettingsPage } from './pages/settings-page';
 import { SongPlayerPage } from './pages/song-player-page';
+import { TonePage } from './pages/tone-page';
 
 /**
  * The page on screen plus every open song. Open songs stay mounted (alphaTab, synth, session
@@ -18,12 +19,30 @@ import { SongPlayerPage } from './pages/song-player-page';
 const Pages: React.FC = () => {
   const { route, openSongs } = useNavigation();
   const shownSongId = route.name === 'song' ? route.songId : null;
+  // Guitar Tone stays mounted once opened, so its chat survives switching pages.
+  const toneActive = route.name === 'tone';
+  const [toneOpened, setToneOpened] = React.useState(toneActive);
+  if (toneActive && !toneOpened) {
+    setToneOpened(true);
+  }
   return (
     <>
       {route.name === 'dashboard' ? <HomePage /> : null}
       {route.name === 'library' ? <LibraryPage /> : null}
       {route.name === 'history' ? <HistoryPage /> : null}
       {route.name === 'settings' ? <SettingsPage /> : null}
+      {toneOpened ? (
+        <div
+          inert={!toneActive}
+          aria-hidden={!toneActive || undefined}
+          className={cn(
+            'flex min-h-0 flex-col',
+            toneActive ? 'flex-1' : 'pointer-events-none invisible absolute inset-0'
+          )}
+        >
+          <TonePage active={toneActive} />
+        </div>
+      ) : null}
       {openSongs.map(({ songId }) => {
         const active = songId === shownSongId;
         return (
