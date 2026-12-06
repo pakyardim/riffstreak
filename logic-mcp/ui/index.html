@@ -11,6 +11,8 @@
     <div class="brand"><span class="dot"></span>Gitar Tonu</div>
     <nav>
       <button data-tab="tone" class="active">Ton</button>
+      <button data-tab="tones">Tonlar</button>
+      <button data-tab="songs">Parçalar</button>
       <button data-tab="library">Gitarlar ve akortlar</button>
       <button data-tab="settings">Ayarlar</button>
     </nav>
@@ -33,6 +35,7 @@
         <div class="empty" id="empty">
           <h2>Hangi şarkıyı çalıyorsun?</h2>
           <p>Şarkıyı ve istersen bölümü yaz. Örneğin <em>Holy Wars, Megadeth, solo</em>. Ton Logic'te kanal şeridinin <strong>Setting</strong> menüsüne düşer.</p>
+          <p class="hint">Tonu referansla karşılaştırmak için gitar stemini ve kendi kaydını buraya sürükle.</p>
           <div class="chips">
             <button class="chip">Ana riff ve ritimler</button>
             <button class="chip">Solo</button>
@@ -46,6 +49,47 @@
         <button type="button" id="new-chat" class="ghost" title="Yeni ton">Yeni</button>
         <button type="submit" id="send">Tonu kur</button>
       </form>
+    </section>
+
+    <!-- Tones: saved tones and how to set the guitar for each -->
+    <section id="tab-tones" class="tab">
+      <div class="split">
+        <div class="panel side">
+          <div class="side-head">
+            <input id="tone-search" type="search" placeholder="Ton ara…">
+          </div>
+          <ul class="list tone-list" id="tone-list"></ul>
+          <div class="actions">
+            <button type="button" class="ghost" id="tone-import" title="Gitar ayarı kaydı olmayan tonlar için eski Gitar Tonu sohbetlerini tarar">Eski sohbetlerden al</button>
+          </div>
+        </div>
+        <div class="panel detail" id="tone-detail">
+          <div class="empty"><h2>Bir ton seç</h2><p>Ton klasöründeki tonlar solda. Seçince o tonu hangi manyetik, volume ve tone ayarıyla çalacağını görürsün.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Songs: Parça Hazırla -->
+    <section id="tab-songs" class="tab">
+      <div class="cols">
+        <div class="panel">
+          <h2>Parça hazırla</h2>
+          <form id="song-form" class="form">
+            <div class="row">
+              <label>Sanatçı<input name="artist" required placeholder="ör. Knocked Loose"></label>
+              <label>Parça<input name="song" required placeholder="ör. Counting Worms"></label>
+            </div>
+            <label>Link <span class="muted">(isteğe bağlı: boşsa YouTube'da stüdyo kaydı aranır)</span><input name="url" placeholder="https://www.youtube.com/watch?v=…"></label>
+            <div class="actions"><button type="submit" id="song-submit">İndir</button></div>
+            <p class="hint">Parça MP3 olarak <span id="songs-dir"></span> içinde kendi klasörüne iner. Gitarı Logic'te ayır: bölgeye sağ tıkla → <strong>Stem Splitter</strong>. İndirilemezse MP3'ü o klasöre kendin koyman yeterli.</p>
+          </form>
+          <div id="song-result"></div>
+        </div>
+        <div class="panel">
+          <h2>Parçalar</h2>
+          <ul class="list" id="song-list"></ul>
+        </div>
+      </div>
     </section>
 
     <!-- Library -->
@@ -94,6 +138,7 @@
             <label>Claude Code yolu<input name="claudePath" placeholder="/Users/…/.local/bin/claude"></label>
             <label>Model <span class="muted">(boş: Claude Code'un varsayılanı)</span><input name="model" placeholder="ör. opus, sonnet"></label>
             <label>Ton klasörü (Channel Strip Settings/Track)<input name="trackDir"></label>
+            <label>Parça klasörü<input name="songsDir"></label>
             <label>Logic Pro uygulaması<input name="logicApp"></label>
             <label>Port<input name="port" type="number" min="1024" max="65535"></label>
             <div class="actions"><button type="submit">Kaydet</button></div>

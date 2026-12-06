@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * logic-mcp: builds ready-to-play Logic Pro guitar channel strips for a song.
- * Tools: list_guitars, list_plugins, describe_plugin, describe_gojira, build_tone.
+ * Tools: list_guitars, list_plugins, describe_plugin, describe_gojira, build_tone,
+ * guitar_settings, list_tones, prepare_song, list_songs, compare_tone.
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -10,6 +11,9 @@ import { buildTone, GOJIRA, type Stage } from "./build.js";
 import { catalog, findPlugin } from "./catalog.js";
 import { describeGojira } from "./gojira.js";
 import { transposeFor } from "./tuning.js";
+import { fromBuild, getNotes, listTones, saveNotes } from "./tones.js";
+import { listSongs, prepareSong } from "./songs.js";
+import { compareTone } from "./compare.js";
 
 import { asTuning, currentTuning, findGuitar, findTuning, guitars, tunings } from "./library.js";
 
@@ -27,6 +31,8 @@ const server = new McpServer(
       "4. build_tone with the full chain in signal order. Archetype Gojira X must appear exactly once;",
       "   it is the only licensed amp sim. Typical: Noise Gate → (Logic pedals/comp) → Gojira X → Channel EQ → Compressor → time FX.",
       "The file lands in the user's Channel Strip Settings/Track folder; the user loads it from the channel strip's Setting menu.",
+      "Always pass guitar_settings (pickup, volume, tone, tips) to build_tone: the app keeps them with the tone so the user can look them up later.",
+      "prepare_song downloads a song as MP3 into its own folder (the user splits stems with Logic's Stem Splitter). compare_tone measures how a reference guitar stem and the user's recording differ.",
     ].join("\n"),
   },
 );
@@ -81,6 +87,13 @@ server.registerTool(
 
 server.registerTool("describe_gojira", { description: "Archetype Gojira X parameters accepted by build_tone." }, async () => text(describeGojira()));
 
+const guitarSettings = z.object({
+  pickup: z.string().optional().describe("Pickup selector, in Turkish: 'köprü', 'köprü + boyun', 'boyun', 'orta'…"),
+  volume: z.string().optional().describe("Volume knob 0-10, e.g. '10' or '7–8'"),
+  tone: z.string().optional().describe("Tone knob 0-10"),
+  tips: z.string().optional().describe("Playing tips and per-part changes, in Turkish"),
+});
+
 const logicStage = z.object({
   plugin: z.string().describe("Logic plug-in name from list_plugins"),
   preset: z.string().optional().describe("Factory preset to start from (describe_plugin lists them)"),
@@ -114,6 +127,7 @@ server.registerTool(
       transpose: z.number().int().min(-12).max(12).optional().describe("Override the computed transpose"),
       chain: z.array(z.union([gojiraStage, logicStage])).min(1),
       overwrite: z.boolean().optional(),
+      guitar_settings: guitarSettings.describe("How to set the guitar for this part; saved with the tone and shown in the app's Tonlar page"),
     },
   },
   async (args) => {
@@ -123,14 +137,76 @@ server.registerTool(
     const transpose = args.transpose ?? transposeFor(guitarTuning, args.song_tuning);
     const name = [args.song, args.artist, args.section].filter(Boolean).join(" - ");
     const result = buildTone({ name, chain: args.chain as Stage[], transpose, overwrite: args.overwrite });
-    return json({
+    const out = {
       ...result,
       guitar: guitar.name,
       guitar_tuning: args.guitar_tuning ? guitarTuning : `${tuningDef.name} (${tuningDef.notes.join(" ")})`,
       song_tuning: args.song_tuning,
       transpose,
       load: "Logic: select an audio track → channel strip Setting menu → pick this name.",
-    });
+    };
+    try {
+      saveNotes(result.path, { ...fromBuild(args, out), settings: args.guitar_settings, source: "build_tone" });
+    } catch (err) {
+      out.notes.push(`Gitar ayarları kaydedilemedi: ${(err as Error).message}`);
+    }
+    return json(out);
+  },
+);
+
+server.registerTool(
+  "guitar_settings",
+  {
+    description: "Save (or change) how to set the guitar for an existing tone, without rebuilding it. Use when the user asks to change the pickup/volume/tone advice.",
+    inputSchema: { tone: z.string().describe("Tone file name as build_tone wrote it (with or without .cst)"), settings: guitarSettings },
+  },
+  async ({ tone, settings }) => json(saveNotes(tone, { settings, source: getNotes(tone)?.source ?? "manual" })),
+);
+
+server.registerTool(
+  "list_tones",
+  { description: "Tones in the user's tone folder with their saved guitar settings, chain and tunings.", inputSchema: { query: z.string().optional() } },
+  async ({ query }) => {
+    const q = query?.toLowerCase();
+    return json(listTones().filter((t) => !q || t.file.toLowerCase().includes(q)).map(({ reply, ...t }) => t));
+  },
+);
+
+server.registerTool(
+  "prepare_song",
+  {
+    description:
+      "Parça Hazırla: make the song's folder (~/Music/Riffstreak/<Artist - Song>/) and download the studio recording from YouTube as MP3, with a song.json. Picks the best search hit (Topic channel / official audio) unless url is given. The user splits the guitar with Logic's Stem Splitter; do not split it here. Returns the other candidates so a wrong pick can be fixed with url.",
+    inputSchema: {
+      artist: z.string(),
+      song: z.string(),
+      url: z.string().optional().describe("A YouTube (or other yt-dlp) link to use instead of searching"),
+      redownload: z.boolean().optional().describe("Download again even if the MP3 is already there"),
+      notes: z.string().optional().describe("Tempo, tuning, sections… kept in song.json"),
+    },
+  },
+  async (args) => json(await prepareSong(args)),
+);
+
+server.registerTool("list_songs", { description: "Song folders made by prepare_song (or by hand) with their audio and tones." }, async () => json(listSongs()));
+
+server.registerTool(
+  "compare_tone",
+  {
+    description:
+      "Ton Karşılaştır: measure how the user's recording differs from a reference guitar (e.g. the Stem Splitter guitar stem) over the same part: band differences, low-end decay, distortion density, compression, gate, stereo width. Use the findings to update the tone with build_tone (overwrite). Files: wav/aif/mp3/m4a. If 'mine' is a short take, it is located inside the reference automatically.",
+    inputSchema: {
+      reference: z.string().describe("Absolute path of the reference guitar audio"),
+      mine: z.string().describe("Absolute path of the user's recording with the current tone"),
+      ref_start: z.number().optional().describe("Seconds into the reference where the part starts (skip auto-alignment)"),
+      mine_start: z.number().optional(),
+      duration: z.number().optional().describe("Seconds to compare"),
+    },
+  },
+  async (args) => {
+    const r = await compareTone(args);
+    const { third_octave_hz, third_octave_diff_db, ...rest } = r;
+    return json({ ...rest, third_octave_diff_db: Object.fromEntries(third_octave_hz.map((f: number, i: number) => [f, third_octave_diff_db[i]])) });
   },
 );
 

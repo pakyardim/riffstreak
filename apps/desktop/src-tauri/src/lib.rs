@@ -2,6 +2,9 @@ use reqwest::Client;
 
 pub mod recording;
 mod share;
+mod tone;
+
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -9,6 +12,7 @@ pub fn run() {
     // Local data mode: songs and practice history in a SQLite file in the app config folder.
     .plugin(tauri_plugin_sql::Builder::default().build())
     .manage(recording::commands::RecordingState::default())
+    .manage(tone::ToneServer::default())
     .setup(|app| {
       if cfg!(debug_assertions) {
         app.handle().plugin(
@@ -19,6 +23,8 @@ pub fn run() {
       }
       // Practice recordings the user did not keep expire after 24 hours.
       recording::commands::delete_stale_on_startup(app.handle());
+      // Gitar Tonu runs inside RiffStreak (Guitar Tone page).
+      tone::start(&app.state::<tone::ToneServer>());
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
@@ -38,8 +44,13 @@ pub fn run() {
       recording::commands::recording_reveal,
       recording::commands::recording_delete
     ])
-    .run(tauri::generate_context!())
-    .expect("error while running tauri application");
+    .build(tauri::generate_context!())
+    .expect("error while building tauri application")
+    .run(|app, event| {
+      if let tauri::RunEvent::Exit = event {
+        tone::stop(&app.state::<tone::ToneServer>());
+      }
+    });
 }
 
 #[tauri::command]

@@ -19,6 +19,7 @@ import {
   Music2,
   PanelLeft,
   Settings,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import {
@@ -327,6 +328,19 @@ const Sidebar: React.FC<{
           </li>
         </ul>
 
+        <SectionLabel id="sidebar-tone">Tone</SectionLabel>
+        <ul aria-labelledby="sidebar-tone" className="space-y-px">
+          <li>
+            <NavItem
+              icon={<SlidersHorizontal />}
+              label="Guitar Tone"
+              shortcut="⌘T"
+              active={route.name === 'tone'}
+              onClick={() => navigate({ name: 'tone' })}
+            />
+          </li>
+        </ul>
+
         <SectionLabel id="sidebar-app">App</SectionLabel>
         <ul aria-labelledby="sidebar-app" className="space-y-px">
           <li>
@@ -359,7 +373,7 @@ const Sidebar: React.FC<{
  * source-list sidebar (native vibrancy in Tauri) and an opaque content column. Each page renders
  * its own <Toolbar> as the first child and then its own scroll container.
  *
- * Shortcuts: ⌘1 Today, ⌘2 Library, ⌘3 History, ⌘4… open songs, ⌘W close the song on screen, ⌘, Settings,
+ * Shortcuts: ⌘1 Today, ⌘2 Library, ⌘3 History, ⌘4… open songs, ⌘T Guitar Tone, ⌘W close the song on screen, ⌘, Settings,
  * ⌃⌘S show / hide the sidebar.
  */
 export const AppShell: React.FC<{ children: ReactNode }> = ({ children }) => {
@@ -410,6 +424,9 @@ export const AppShell: React.FC<{ children: ReactNode }> = ({ children }) => {
       } else if (e.key === '3') {
         e.preventDefault();
         navigate({ name: 'history' });
+      } else if (e.key === 't') {
+        e.preventDefault();
+        navigate({ name: 'tone' });
       } else if (/^[4-9]$/.test(e.key)) {
         // ⌘4.. open song tabs in sidebar order.
         const song = openSongs[Number(e.key) - 4];

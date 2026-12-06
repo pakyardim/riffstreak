@@ -26,8 +26,11 @@ document.querySelectorAll("nav button").forEach((b) =>
     document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("active", x === b));
     document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.id === `tab-${b.dataset.tab}`));
     if (b.dataset.tab === "settings") runChecks();
+    if (b.dataset.tab === "tones") loadTones();
+    if (b.dataset.tab === "songs") loadSongs();
   }),
 );
+const showTab = (name) => document.querySelector(`nav button[data-tab="${name}"]`).click();
 
 // ---------- state ----------
 async function load() {
@@ -72,6 +75,11 @@ const STEP = {
   list_plugins: () => "Logic pluginleri taranıyor",
   describe_plugin: (i) => `${i?.name ?? "Plugin"} inceleniyor`,
   build_tone: (i) => `Ton yazılıyor: ${(i?.chain ?? []).map((s) => s.plugin.replace("Archetype ", "")).join(" → ")}`,
+  guitar_settings: (i) => `Gitar ayarı kaydediliyor: ${i?.tone ?? ""}`,
+  list_tones: () => "Kayıtlı tonlara bakılıyor",
+  prepare_song: (i) => `Parça indiriliyor: ${i?.artist ?? ""} - ${i?.song ?? ""}`,
+  list_songs: () => "Parça klasörlerine bakılıyor",
+  compare_tone: () => "Referans ile senin kaydın karşılaştırılıyor",
 };
 
 async function send(text) {
@@ -125,6 +133,10 @@ function onEvent(e, thinking) {
     );
     card.querySelector("button").addEventListener("click", () => api("/api/reveal", { method: "POST", body: JSON.stringify({ path: e.path }) }));
   }
+  if (e.kind === "notes" && e.notes?.settings) {
+    const card = add("tone-card notes-card", `<div><strong>Gitar ayarı kaydedildi</strong><span class="meta">${esc(settingsLine(e.notes.settings))}</span></div><button class="ghost">Tonlar'da aç</button>`);
+    card.querySelector("button").addEventListener("click", () => openTone(e.notes.file));
+  }
   if (e.kind === "done") {
     sessionId = e.sessionId ?? sessionId;
     if (e.error) add("msg error", esc(e.error));
@@ -166,6 +178,189 @@ document.querySelectorAll(".chip").forEach((c) =>
     t.focus();
   }),
 );
+
+// ---------- audio files dropped on the chat (Ton Karşılaştır) ----------
+const AUDIO = /\.(wav|aif|aiff|mp3|m4a|flac|caf)$/i;
+async function uploadFile(file) {
+  const res = await fetch("/api/upload", { method: "POST", headers: { "x-filename": encodeURIComponent(file.name) }, body: file });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data.path;
+}
+const tabTone = $("#tab-tone");
+tabTone.addEventListener("dragover", (ev) => {
+  ev.preventDefault();
+  tabTone.classList.add("dropping");
+});
+tabTone.addEventListener("dragleave", (ev) => {
+  if (!tabTone.contains(ev.relatedTarget)) tabTone.classList.remove("dropping");
+});
+tabTone.addEventListener("drop", async (ev) => {
+  ev.preventDefault();
+  tabTone.classList.remove("dropping");
+  const files = [...ev.dataTransfer.files].filter((f) => AUDIO.test(f.name));
+  if (!files.length) return toast("Ses dosyası bırak (wav, aif, mp3, m4a)");
+  const t = $("#message");
+  const lines = [];
+  for (const f of files) {
+    try {
+      toast(`${f.name} yükleniyor…`);
+      lines.push(`${f.name}: ${await uploadFile(f)}`);
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+  if (!lines.length) return;
+  const hint = files.length >= 2 ? "Bu iki kaydı karşılaştır (ilki referans gitar, ikincisi benim tonumla kaydım) ve tonu düzelt:" : "Dosya:";
+  t.value = `${t.value.trim() ? t.value.trim() + "\n" : ""}${hint}\n${lines.join("\n")}`;
+  autosize();
+  t.focus();
+});
+
+// ---------- tones ----------
+let tones = [];
+let selectedTone = null;
+const toneTitle = (t) => t.file.replace(/\.cst$/, "");
+const settingsLine = (s) =>
+  [s?.pickup && `Manyetik: ${s.pickup}`, s?.volume && `Volume ${s.volume}`, s?.tone && `Tone ${s.tone}`].filter(Boolean).join(" · ") || "ayar kaydı yok";
+const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString("tr-TR", { day: "numeric", month: "long", year: "numeric" }) : "");
+
+async function loadTones() {
+  tones = await api("/api/tones");
+  renderToneList();
+  if (selectedTone) renderTone(tones.find((t) => t.file === selectedTone));
+}
+function renderToneList() {
+  const q = $("#tone-search").value.trim().toLowerCase();
+  const list = tones.filter((t) => t.file !== "template.cst" && (!q || t.file.toLowerCase().includes(q)));
+  $("#tone-list").innerHTML =
+    list
+      .map(
+        (t) => `<li class="${t.file === selectedTone ? "selected" : ""}${t.exists ? "" : " gone"}" data-file="${esc(t.file)}"><div>${esc(toneTitle(t))}
+          <small>${t.settings ? esc(settingsLine(t.settings)) : '<span class="muted">ayar kaydı yok</span>'}${t.exists ? "" : " · dosya yok"}</small></div></li>`,
+      )
+      .join("") || '<li class="muted">Ton yok</li>';
+}
+$("#tone-search").addEventListener("input", renderToneList);
+$("#tone-list").addEventListener("click", (ev) => {
+  const li = ev.target.closest("li[data-file]");
+  if (!li) return;
+  selectedTone = li.dataset.file;
+  renderToneList();
+  renderTone(tones.find((t) => t.file === selectedTone));
+});
+async function openTone(file) {
+  selectedTone = file;
+  showTab("tones");
+}
+const knob = (label, value) => `<div class="knob"><span>${label}</span><strong>${esc(value || "—")}</strong></div>`;
+function renderTone(t) {
+  const el = $("#tone-detail");
+  if (!t) {
+    el.innerHTML = '<div class="empty"><h2>Bir ton seç</h2></div>';
+    return;
+  }
+  const s = t.settings ?? {};
+  const facts = [
+    t.guitar && ["Gitar", t.guitar],
+    t.guitar_tuning && ["Gitarın akordu", t.guitar_tuning],
+    t.song_tuning && ["Şarkının akordu", t.song_tuning],
+    t.transpose !== undefined && ["Transpose", `${t.transpose > 0 ? "+" : ""}${t.transpose} yarım ton`],
+    (t.modified || t.created) && ["Tarih", fmtDate(t.modified || t.created)],
+  ].filter(Boolean);
+  el.innerHTML = `
+    <h2>${esc(toneTitle(t))}</h2>
+    ${t.exists ? "" : '<p class="hint bad">Bu dosya ton klasöründe artık yok.</p>'}
+    <h3>Gitar ayarı</h3>
+    <div class="knobs">${knob("Manyetik", s.pickup)}${knob("Volume", s.volume)}${knob("Tone", s.tone)}</div>
+    ${s.tips ? `<div class="tips">${md(s.tips)}</div>` : ""}
+    ${!t.settings ? '<p class="hint">Bu ton için kayıtlı ayar yok. "Düzenle" ile kendin girebilir ya da soldan "Eski sohbetlerden al"ı deneyebilirsin.</p>' : ""}
+    <form id="settings-form" class="form hidden">
+      <div class="row3">
+        <label>Manyetik<input name="pickup" value="${esc(s.pickup ?? "")}" placeholder="köprü, sap, ikisi"></label>
+        <label>Volume<input name="volume" value="${esc(s.volume ?? "")}" placeholder="0–10"></label>
+        <label>Tone<input name="tone" value="${esc(s.tone ?? "")}" placeholder="0–10"></label>
+      </div>
+      <label>Notlar ve ipuçları<textarea name="tips" rows="4">${esc(s.tips ?? "")}</textarea></label>
+      <div class="actions"><button type="button" class="ghost" id="settings-cancel">Vazgeç</button><button type="submit">Kaydet</button></div>
+    </form>
+    ${t.chain?.length ? `<h3>Zincir</h3><p class="chain">${t.chain.map(esc).join(" → ")}</p>` : ""}
+    ${facts.length ? `<dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : ""}
+    ${t.reply ? `<details class="reply"><summary>Claude'un cevabının tamamı</summary><div class="msg claude">${md(t.reply)}</div></details>` : ""}
+    <div class="actions">
+      <button type="button" class="ghost" id="settings-edit">Ayarı düzenle</button>
+      ${t.exists ? '<button type="button" class="ghost" id="tone-reveal">Finder\'da göster</button>' : ""}
+    </div>`;
+  const form = $("#settings-form");
+  $("#settings-edit").addEventListener("click", () => form.classList.remove("hidden"));
+  $("#settings-cancel").addEventListener("click", () => form.classList.add("hidden"));
+  $("#tone-reveal")?.addEventListener("click", () => api("/api/reveal", { method: "POST", body: JSON.stringify({ path: `${state.config.trackDir}/${t.file}` }) }));
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const settings = Object.fromEntries([...new FormData(form)].map(([k, v]) => [k, String(v).trim()]).filter(([, v]) => v));
+    await api("/api/tones/settings", { method: "POST", body: JSON.stringify({ file: t.file, settings }) });
+    toast("Gitar ayarı kaydedildi");
+    loadTones();
+  });
+}
+$("#tone-import").addEventListener("click", async () => {
+  const b = $("#tone-import");
+  b.disabled = true;
+  try {
+    const r = await api("/api/tones/import", { method: "POST" });
+    toast(r.updated.length ? `${r.updated.length} tonun ayarı eski sohbetlerden alındı` : "Yeni bir şey bulunamadı");
+    await loadTones();
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    b.disabled = false;
+  }
+});
+
+// ---------- songs (Parça Hazırla) ----------
+async function loadSongs() {
+  $("#songs-dir").textContent = state.config.songsDir;
+  const songs = await api("/api/songs");
+  $("#song-list").innerHTML =
+    songs
+      .map(
+        (s) => `<li><div>${esc(`${s.artist} - ${s.song}`)}
+        <small>${s.audio ? esc(s.audio.split("/").pop()) : '<span class="bad">ses dosyası yok</span>'}${s.source?.channel ? ` · kaynak: ${esc(s.source.channel)}` : ""}</small>
+        ${(s.tones ?? []).map((t) => `<button class="link" data-tone="${esc(t)}">${esc(t.replace(/\.cst$/, ""))}</button>`).join("")}</div>
+        <div class="btns"><button class="ghost" data-reveal="${esc(s.audio || s.folder)}">Finder</button></div></li>`,
+      )
+      .join("") || '<li class="muted">Henüz parça yok</li>';
+}
+$("#song-list").addEventListener("click", (ev) => {
+  const { reveal, tone } = ev.target.dataset;
+  if (reveal) api("/api/reveal", { method: "POST", body: JSON.stringify({ path: reveal }) });
+  if (tone) openTone(tone);
+});
+$("#song-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  const data = Object.fromEntries([...new FormData(f)].map(([k, v]) => [k, String(v).trim()]).filter(([, v]) => v));
+  const btn = $("#song-submit");
+  btn.disabled = true;
+  btn.textContent = "İndiriliyor…";
+  $("#song-result").innerHTML = "";
+  try {
+    const s = await api("/api/songs", { method: "POST", body: JSON.stringify(data) });
+    const others = (s.candidates ?? []).slice(1, 5);
+    $("#song-result").innerHTML = `<div class="tone-card"><div><strong>${esc(s.audio.split("/").pop())}</strong>
+      <span class="meta">${s.source ? `${esc(s.source.title)} · ${esc(s.source.channel)}${s.source.duration ? ` · ${Math.floor(s.source.duration / 60)}:${String(s.source.duration % 60).padStart(2, "0")}` : ""}` : "klasörde zaten vardı"}</span></div>
+      <button class="ghost" data-reveal="${esc(s.audio)}">Finder'da göster</button></div>
+      ${others.length ? `<p class="hint">Yanlış kayıt mı? Diğer adaylar (linki yukarıya yapıştırıp tekrar indir):</p><ul class="cands">${others.map((c) => `<li><a href="${esc(c.url)}" target="_blank">${esc(c.title)}</a> <span class="muted">${esc(c.channel)}</span></li>`).join("")}</ul>` : ""}`;
+    $("#song-result [data-reveal]").addEventListener("click", (e) => api("/api/reveal", { method: "POST", body: JSON.stringify({ path: e.target.dataset.reveal }) }));
+    f.url.value = "";
+    loadSongs();
+  } catch (err) {
+    $("#song-result").innerHTML = `<div class="msg error">${esc(err.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "İndir";
+  }
+});
 
 // ---------- library ----------
 function renderLibrary() {
@@ -251,7 +446,7 @@ $("#tuning-form").addEventListener("submit", async (ev) => {
 // ---------- settings ----------
 function renderConfig() {
   const f = $("#config-form");
-  for (const k of ["claudePath", "model", "trackDir", "logicApp", "port"]) f[k].value = state.config[k] ?? "";
+  for (const k of ["claudePath", "model", "trackDir", "songsDir", "logicApp", "port"]) f[k].value = state.config[k] ?? "";
   $("#data-dir").textContent = `Senin gitarların, akortların ve ayarların şurada: ${state.dataDir}`;
 }
 $("#config-form").addEventListener("submit", async (ev) => {

@@ -30,7 +30,9 @@ export type AppRoute =
   | { name: 'history' }
   /** `title` (optional) labels the sidebar tab until the page has loaded the song. */
   | { name: 'song'; songId: string; title?: string }
-  | { name: 'settings' };
+  | { name: 'settings' }
+  /** Gitar Tonu (logic-mcp) embedded: tone chat, saved tones, song downloads. */
+  | { name: 'tone' };
 
 export interface OpenSong {
   songId: string;
