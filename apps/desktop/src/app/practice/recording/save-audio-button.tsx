@@ -11,6 +11,19 @@ interface SaveAudioButtonProps {
   className?: string;
 }
 
+function saveTitle(audio: TakeAudio, length: string): string {
+  if (audio.silent) {
+    return 'Nothing audible was recorded during this take.';
+  }
+  if (audio.preparingBacking) {
+    return 'Preparing the backing track without the metronome…';
+  }
+  return (
+    audio.error ??
+    `Keep the recording of this take (${length}). Otherwise it is deleted after 24 hours.`
+  );
+}
+
 /**
  * Session report: keep the recording of this take (from Logic Pro or the audio input). Not
  * pressing it leaves the take to expire after 24 hours.
@@ -46,13 +59,8 @@ export const SaveAudioButton: React.FC<SaveAudioButtonProps> = ({
       className={className}
       icon={<AudioLines />}
       onClick={onSave}
-      disabled={audio.silent}
-      title={
-        audio.silent
-          ? 'Nothing audible was recorded during this take.'
-          : (audio.error ??
-            `Keep the recording of this take (${length}). Otherwise it is deleted after 24 hours.`)
-      }
+      disabled={audio.silent || audio.preparingBacking}
+      title={saveTitle(audio, length)}
     >
       Save Audio
     </MacButton>

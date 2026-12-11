@@ -23,6 +23,8 @@ export interface SongPracticeSettings {
   /** Inclusive score bar index range of the last loop, null = whole song. */
   loopBars?: [number, number] | null;
   loopEnabled?: boolean;
+  /** Semitones the guitar sounds above the score at the input (e.g. +4: E standard for C). */
+  tuningOffset?: number;
 }
 
 /** What the synth plays while you practice. */

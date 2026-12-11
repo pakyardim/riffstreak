@@ -64,6 +64,7 @@ export interface SongPracticeSettings {
   backingVolume?: number;
   loopBars?: [number, number] | null;
   loopEnabled?: boolean;
+  tuningOffset?: number;
 }
 
 /** `SessionReport` (libs/practice-engine), stored as an opaque JSON object. */

@@ -329,6 +329,24 @@ function toExpectedNote(note: alphaTab.model.Note, staff: alphaTab.model.Staff):
   };
 }
 
+/**
+ * The reference as the input hears it when the guitar sounds `semitones` away from the score:
+ * e.g. +4 for a guitar in E standard playing a C standard song (Logic Pro or a pedal shifts what
+ * the player hears, but the input still gets the guitar's own pitch). Every pitched note moves;
+ * strings, frets and timing stay. Returns `ref` itself for 0.
+ */
+export function transposeReference(ref: ReferenceTrack, semitones: number): ReferenceTrack {
+  const shift = Math.round(semitones);
+  if (!shift) return ref;
+  return {
+    ...ref,
+    events: ref.events.map((event) => ({
+      ...event,
+      notes: event.notes.map((note) => (note.isDead ? note : { ...note, midi: note.midi + shift })),
+    })),
+  };
+}
+
 /** Events with `range.startTick <= tick < range.endTick` (all events when range is null). */
 export function sliceReference(ref: ReferenceTrack, range: TickRange | null): ExpectedEvent[] {
   if (!range) return ref.events.slice();

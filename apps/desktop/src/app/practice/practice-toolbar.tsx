@@ -30,6 +30,7 @@ import {
   BACKING_VOLUME_STEP,
   clampBackingVolume,
   clampSpeed,
+  clampTuningOffset,
   hasTablature,
   isSpeedLocked,
   orderTracksForPractice,
@@ -37,6 +38,7 @@ import {
   SPEED_MAX,
   SPEED_MIN,
   SPEED_STEP,
+  TUNING_OFFSET_MAX,
 } from './practice-utils';
 import { cx } from './ui/cx';
 import { TransportLcd } from './ui/transport-lcd';
@@ -88,6 +90,14 @@ const FieldLabel: React.FC<{ children: ReactNode }> = ({ children }) => (
 );
 
 const Divider: React.FC = () => <span aria-hidden className="h-5 w-px shrink-0 bg-separator" />;
+
+/** "As written", "+4 st", "−2 st". */
+function formatTuningOffset(v: number): string {
+  if (v === 0) {
+    return 'As written';
+  }
+  return v > 0 ? `+${v} st` : `−${-v} st`;
+}
 
 const PracticeToolbarImpl: React.FC<PracticeToolbarProps> = ({
   settings,
@@ -311,6 +321,23 @@ const PracticeToolbarImpl: React.FC<PracticeToolbarProps> = ({
               description: hasTablature(t) ? undefined : 'No tablature; shown as notation',
             }))}
             className="max-w-[220px]"
+          />
+        </div>
+
+        <div
+          className="flex items-center gap-2"
+          title="How many semitones your guitar sounds above the song at the input. E.g. +4 when your guitar is in E standard and Logic Pro tunes it down to C standard: RiffStreak hears your guitar before Logic Pro."
+        >
+          <FieldLabel>Tuning</FieldLabel>
+          <Stepper
+            aria-label="Guitar tuning offset in semitones"
+            value={settings.tuningOffset}
+            min={-TUNING_OFFSET_MAX}
+            max={TUNING_OFFSET_MAX}
+            disabled={active}
+            onChange={(v) => onChange({ tuningOffset: clampTuningOffset(v) })}
+            format={formatTuningOffset}
+            size="small"
           />
         </div>
 

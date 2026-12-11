@@ -210,11 +210,26 @@ export interface ResolvedPracticeSettings {
   /** Inclusive score bar index range, null = whole song. */
   loopBars: [number, number] | null;
   loopEnabled: boolean;
+  /**
+   * Semitones the guitar sounds above the score at the input, -12..12: e.g. +4 for a guitar in
+   * E standard on a C standard song, tuned down in Logic Pro (the input still hears E standard).
+   */
+  tuningOffset: number;
 }
 
 const BACKING_MODES: readonly BackingMode[] = ['full', 'mute-mine', 'mine-only', 'none'];
 
 export const BACKING_VOLUME_STEP = 0.05;
+
+export const TUNING_OFFSET_MAX = 12;
+
+/** Whole semitones in -12..12; anything unusable becomes 0. */
+export function clampTuningOffset(v: number | undefined | null): number {
+  if (v == null || !Number.isFinite(v)) {
+    return 0;
+  }
+  return Math.min(TUNING_OFFSET_MAX, Math.max(-TUNING_OFFSET_MAX, Math.round(v)));
+}
 
 /** Backing volume in 0..1, rounded to the slider step; anything unusable becomes full volume. */
 export function clampBackingVolume(v: number | undefined | null): number {
@@ -324,6 +339,7 @@ export function resolvePracticeSettings(
     backingVolume: clampBackingVolume(s.backingVolume),
     loopBars: normalizeBarRange(s.loopBars, summary.barCount),
     loopEnabled: s.loopEnabled ?? false,
+    tuningOffset: clampTuningOffset(s.tuningOffset),
   };
 }
 
@@ -338,6 +354,7 @@ export function toSongPracticeSettings(r: ResolvedPracticeSettings): SongPractic
     backingVolume: r.backingVolume,
     loopBars: r.loopBars,
     loopEnabled: r.loopEnabled,
+    tuningOffset: r.tuningOffset,
   };
 }
 
@@ -414,6 +431,7 @@ export function sameSettings(a: ResolvedPracticeSettings, b: ResolvedPracticeSet
     a.backing === b.backing &&
     a.backingVolume === b.backingVolume &&
     a.loopEnabled === b.loopEnabled &&
+    a.tuningOffset === b.tuningOffset &&
     sameBarRange(a.loopBars, b.loopBars)
   );
 }

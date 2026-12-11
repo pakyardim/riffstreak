@@ -140,6 +140,14 @@ pub fn write_mix(path: &Path, mix: Mix, out: &mut impl Write) -> io::Result<u64>
     Ok(take.frames)
 }
 
+/// The whole take: (sample rate, channels, interleaved samples).
+pub(super) fn read_take(path: &Path) -> io::Result<(u32, usize, Vec<i16>)> {
+    let mut take = open(path)?;
+    let mut all = Vec::with_capacity(take.frames as usize * take.channels);
+    for_each_chunk(&mut take, |samples| all.extend_from_slice(samples))?;
+    Ok((take.sample_rate, take.channels, all))
+}
+
 /// `mix` of the take as the bytes of a stereo WAV file (for a Blob URL).
 pub fn mix_bytes(path: &Path, mix: Mix) -> io::Result<Vec<u8>> {
     let take = open(path)?;

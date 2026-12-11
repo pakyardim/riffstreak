@@ -19,6 +19,7 @@ import {
   stepSpeed,
   tendencyText,
   titleFromFileName,
+  toSongPracticeSettings,
 } from './practice-utils';
 import type { NoteResult, SongSummary, TrackSummary } from '@riffstreak/practice-engine';
 
@@ -226,6 +227,20 @@ describe('tracks and settings', () => {
     expect(resolvePracticeSettings({ backingVolume: 7 }, tracks).backingVolume).toBe(1);
     expect(resolvePracticeSettings({ backingVolume: -1 }, tracks).backingVolume).toBe(0);
     expect(resolvePracticeSettings({ backingVolume: NaN }, tracks).backingVolume).toBe(1);
+  });
+
+  it('keeps the tuning offset per song in whole semitones', () => {
+    const tracks = summary([track({ index: 0 })]);
+    const resolve = (tuningOffset: number | undefined): number =>
+      resolvePracticeSettings({ tuningOffset }, tracks).tuningOffset;
+    expect(resolve(undefined)).toBe(0);
+    expect(resolve(4)).toBe(4);
+    expect(resolve(-2.4)).toBe(-2);
+    expect(resolve(40)).toBe(12);
+    expect(resolve(NaN)).toBe(0);
+    const s = resolvePracticeSettings({ tuningOffset: 4 }, tracks);
+    expect(toSongPracticeSettings(s).tuningOffset).toBe(4);
+    expect(sameSettings(s, { ...s, tuningOffset: 0 })).toBe(false);
   });
 });
 
