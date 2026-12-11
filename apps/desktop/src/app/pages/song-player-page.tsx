@@ -9,6 +9,8 @@ import {
   SongImportError,
   summarizeScore,
   tickRangeToBarRange,
+  tickToMs,
+  warpReference,
 } from '@riffstreak/practice-engine';
 import { Badge, EmptyState, IconButton, MacButton, Toolbar } from '@riffstreak/ui-shared';
 import {
@@ -32,6 +34,7 @@ import { resultsForPass, summarizePasses } from '../practice/pass-stats';
 import { PracticeToolbar } from '../practice/practice-toolbar';
 import {
   allowedSettingsPatch,
+  effectiveBackingSource,
   effectivePlayback,
   FORMAT_LABELS,
   formatDuration,
@@ -39,6 +42,7 @@ import {
   isEchoOfAppliedRange,
   isTypingTarget,
   orderTracksForPractice,
+  recordingInactiveReason,
   resolveLoopRange,
   resolvePracticeSettings,
   sameSettings,
@@ -57,6 +61,20 @@ import { readTakeRecordingEnabled } from '../practice/recording/recording-settin
 import { type BackingRenderer, useTakeRecording } from '../practice/recording/use-take-recording';
 import { resolveStartTick } from '../practice/session-helpers';
 import { SessionReportPanel } from '../practice/session-report';
+import {
+  countInPlan,
+  playCountIn,
+  RECORDING_AUDIO_START,
+  RECORDING_CLOCK_OPTIONS,
+} from '../practice/song-audio/count-in';
+import { RecordingPanel } from '../practice/song-audio/recording-panel';
+import {
+  recordingFileFor,
+  songAudioApi,
+  type SongAudioFile,
+} from '../practice/song-audio/song-audio-api';
+import { useRecordingBacking } from '../practice/song-audio/use-recording-backing';
+import { useSongRecording } from '../practice/song-audio/use-song-recording';
 import { NoticeBar } from '../practice/ui/notice-bar';
 import { useAlphaTabPlayback } from '../practice/use-alphatab-playback';
 import { usePracticeSession } from '../practice/use-practice-session';
@@ -338,11 +356,51 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
     });
   }, []);
 
+  // The song's recording (Inspector > Recording) plays in place of the synth when picked: the
+  // file follows the backing mode, and the reference follows the recording's timing.
+  const songRecording = useSongRecording(song.id, api, score);
+  const recordingInfo = songRecording.status === 'ready' ? songRecording.info : null;
+  const source = effectiveBackingSource(settings, recordingInfo != null);
+  const playback = effectivePlayback(settings, { listening });
+  const recordingFile = source === 'recording' ? recordingFileFor(playback.backing) : null;
+  const recordingPreload = useMemo(
+    (): SongAudioFile[] => (source === 'recording' ? ['original'] : []),
+    [source]
+  );
+  const recordingBacking = useRecordingBacking({
+    api,
+    score,
+    songId: song.id,
+    info: recordingInfo,
+    file: recordingFile,
+    preload: recordingPreload,
+    volume: settings.backingVolume,
+  });
+  const recordingPlays = recordingBacking.active;
+  const recordingPlaysRef = useRef(recordingPlays);
+  recordingPlaysRef.current = recordingPlays;
+  const recordingFileRef = useRef(recordingFile);
+  recordingFileRef.current = recordingFile;
+  const recordingSyncPoints = recordingBacking.syncPoints;
+  const practiceReference = useMemo(
+    () =>
+      reference && recordingSyncPoints ? warpReference(reference, recordingSyncPoints) : reference,
+    [reference, recordingSyncPoints]
+  );
+  const practiceReferenceRef = useRef(practiceReference);
+  practiceReferenceRef.current = practiceReference;
+  // The recording's player has no count-in: one bar of clicks at the recording's tempo.
+  const recordingCountIn = useCallback((startTick: number, signal: AbortSignal) => {
+    const ref = practiceReferenceRef.current;
+    const plan = ref ? countInPlan(ref, startTick, settingsRef.current.speed) : null;
+    return plan ? playCountIn(plan, signal) : Promise.resolve(true);
+  }, []);
+
   // Free mode aligns one take of the section, so its click never loops.
   const looping = settings.loopEnabled && settings.mode === 'realtime';
   const session = usePracticeSession({
     songId: song.id,
-    reference,
+    reference: practiceReference,
     api,
     playerReady,
     mode: settings.mode,
@@ -350,11 +408,13 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
     range,
     looping,
     freeModePlayback: settings.metronome,
+    countIn: recordingPlays && settings.countIn ? recordingCountIn : null,
+    clockOptions: recordingPlays ? RECORDING_CLOCK_OPTIONS : undefined,
+    audioStart: recordingPlays ? RECORDING_AUDIO_START : undefined,
   });
   const sessionActiveRef = useRef(session.isActive);
   sessionActiveRef.current = session.isActive;
 
-  const playback = effectivePlayback(settings, { listening });
   useAlphaTabPlayback({
     api,
     score,
@@ -368,6 +428,7 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
     speed: settings.speed,
     range,
     looping: looping || (listening && settings.loopEnabled),
+    recording: recordingPlays,
   });
 
   // alphaTab selection (drag across the tab) -> loop section. The selection itself is practised;
@@ -525,7 +586,8 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
       } else if (e.key === 'm' || e.key === 'M') {
         const s = settingsRef.current;
         // Same rules as the toolbar button (locked during a free take / with "Metronome Only").
-        const locked = s.mode === 'free' ? isActive : s.backing === 'none';
+        const locked =
+          s.mode === 'free' ? isActive : s.backing === 'none' || recordingPlaysRef.current;
         if (!locked) {
           updateSettings({ metronome: !s.metronome });
         }
@@ -582,7 +644,7 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
   // The recording holds what RiffStreak played, metronome included: each take's backing is
   // rendered again without it, from what the take plays (read when the take starts).
   const takeBacking = useCallback((): BackingRenderer | null => {
-    const ref = referenceRef.current;
+    const ref = practiceReferenceRef.current;
     if (!api || !ref) {
       return null;
     }
@@ -590,6 +652,29 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
     const played = effectivePlayback(s, { listening: false });
     if (played.backing === 'none') {
       return () => Promise.resolve(null);
+    }
+    const file = recordingFileRef.current;
+    if (recordingPlaysRef.current && file) {
+      // The recording has no metronome: only the page's count-in clicks are to be taken out.
+      if (!s.countIn) {
+        return null;
+      }
+      const startTick = resolveStartTick(api.tickPosition, ref, range);
+      const startMs = tickToMs(ref.tempoMap, startTick);
+      const endMs = tickToMs(ref.tempoMap, range?.endTick ?? ref.totalTicks);
+      const looped = s.loopEnabled && s.mode === 'realtime';
+      return async (sampleRate) => {
+        const bytes = await songAudioApi.segment(
+          song.id,
+          file,
+          startMs,
+          endMs,
+          s.speed,
+          sampleRate
+        );
+        const first = new Int16Array(bytes, 0, bytes.byteLength >> 1);
+        return { first, looped: looped ? first : null };
+      };
     }
     const take: TakeBacking = {
       trackIndex: s.trackIndex,
@@ -601,7 +686,7 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
       looping: s.loopEnabled && s.mode === 'realtime',
     };
     return (sampleRate) => renderBacking(api, score, take, sampleRate);
-  }, [api, score, range]);
+  }, [api, score, range, song.id]);
   const takeRecording = useTakeRecording(
     session.status,
     readTakeRecordingEnabled,
@@ -685,6 +770,8 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
     startBlockedReason = referenceState.error;
   } else if (!api) {
     startBlockedReason = 'Rendering the tab…';
+  } else if (source === 'recording' && recordingBacking.loading) {
+    startBlockedReason = 'Loading the recording…';
   } else if (!playerReady && (settings.mode === 'realtime' || settings.metronome)) {
     startBlockedReason = 'Loading sounds…';
   }
@@ -774,6 +861,12 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
         }
         followerBarNumber={followerBarNumber}
         lcdAccessory={recordingLamp}
+        recordingPlays={recordingPlays}
+        backingLocked={
+          recordingInfo != null &&
+          settings.backingSource === 'recording' &&
+          (session.isActive || listening)
+        }
       />
 
       {banner && !bannerDismissed ? (
@@ -847,6 +940,17 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
                   .start()
                   .catch((e: unknown) => console.warn('[practice] audio start failed', e));
               }}
+            />
+            <RecordingPanel
+              recording={songRecording}
+              song={{ title: song.title, artist, durationMs: summary.durationMs }}
+              enabled={settings.backingSource === 'recording'}
+              onEnabledChange={(on) => updateSettings({ backingSource: on ? 'recording' : 'tab' })}
+              inactiveReason={recordingInactiveReason(settings)}
+              busy={session.isActive || listening}
+              canPrepare={api != null}
+              loadingFile={recordingBacking.loading}
+              playError={recordingBacking.error}
             />
           </aside>
         ) : null}

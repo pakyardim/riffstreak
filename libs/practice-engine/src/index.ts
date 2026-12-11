@@ -6,6 +6,7 @@ export * from './lib/score/midi-to-score';
 export * from './lib/score/fret-assignment';
 export * from './lib/score/tuning';
 export * from './lib/score/reference';
+export * from './lib/score/warp';
 export * from './lib/score/summary';
 export * from './lib/score/calibration';
 

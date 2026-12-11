@@ -1,4 +1,4 @@
-import type { BackingMode, SongPracticeSettings } from '../api/songs-api';
+import type { BackingMode, BackingSource, SongPracticeSettings } from '../api/songs-api';
 import type {
   LiveStats,
   NoteResult,
@@ -215,6 +215,8 @@ export interface ResolvedPracticeSettings {
    * E standard on a C standard song, tuned down in Logic Pro (the input still hears E standard).
    */
   tuningOffset: number;
+  /** Used when the song has a recording; otherwise the tab's synthesizer plays. */
+  backingSource: BackingSource;
 }
 
 const BACKING_MODES: readonly BackingMode[] = ['full', 'mute-mine', 'mine-only', 'none'];
@@ -340,6 +342,7 @@ export function resolvePracticeSettings(
     loopBars: normalizeBarRange(s.loopBars, summary.barCount),
     loopEnabled: s.loopEnabled ?? false,
     tuningOffset: clampTuningOffset(s.tuningOffset),
+    backingSource: s.backingSource === 'tab' ? 'tab' : 'recording',
   };
 }
 
@@ -355,6 +358,7 @@ export function toSongPracticeSettings(r: ResolvedPracticeSettings): SongPractic
     loopBars: r.loopBars,
     loopEnabled: r.loopEnabled,
     tuningOffset: r.tuningOffset,
+    backingSource: r.backingSource,
   };
 }
 
@@ -432,6 +436,7 @@ export function sameSettings(a: ResolvedPracticeSettings, b: ResolvedPracticeSet
     a.backingVolume === b.backingVolume &&
     a.loopEnabled === b.loopEnabled &&
     a.tuningOffset === b.tuningOffset &&
+    a.backingSource === b.backingSource &&
     sameBarRange(a.loopBars, b.loopBars)
   );
 }
@@ -495,6 +500,36 @@ export function effectivePlayback(
     backing: settings.backing,
     metronome: settings.metronome || settings.backing === 'none',
   };
+}
+
+/**
+ * What plays the song: the song's recording when the user picked it and the song has one, and the
+ * take hears something of it; the tab's synth otherwise (free mode and "Metronome Only" need its
+ * metronome, which the recording player does not have).
+ */
+export function effectiveBackingSource(
+  settings: Pick<ResolvedPracticeSettings, 'backingSource' | 'backing' | 'mode'>,
+  hasRecording: boolean
+): BackingSource {
+  return settings.backingSource === 'recording' &&
+    hasRecording &&
+    settings.mode === 'realtime' &&
+    settings.backing !== 'none'
+    ? 'recording'
+    : 'tab';
+}
+
+/** Why the tab plays although the recording is picked; null when the recording plays. */
+export function recordingInactiveReason(
+  settings: Pick<ResolvedPracticeSettings, 'backing' | 'mode'>
+): string | null {
+  if (settings.mode === 'free') {
+    return 'Free mode plays the tab’s metronome, not the recording.';
+  }
+  if (settings.backing === 'none') {
+    return '“Metronome Only” plays the tab’s metronome, not the recording.';
+  }
+  return null;
 }
 
 export const BACKING_LABELS: Record<BackingMode, string> = {

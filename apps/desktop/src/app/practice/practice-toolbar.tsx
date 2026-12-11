@@ -76,6 +76,10 @@ export interface PracticeToolbarProps {
   followerBarNumber?: number | null;
   /** Shown right of the LCD (the take recording's REC lamp). */
   lcdAccessory?: ReactNode;
+  /** The song's recording plays in place of the synth: no metronome. */
+  recordingPlays?: boolean;
+  /** The backing cannot change now (the recording's player would have to switch files). */
+  backingLocked?: boolean;
 }
 
 const MODE_HINTS: Record<PracticeMode, string> = {
@@ -119,6 +123,8 @@ const PracticeToolbarImpl: React.FC<PracticeToolbarProps> = ({
   liveAccuracyPct = null,
   followerBarNumber = null,
   lcdAccessory = null,
+  recordingPlays = false,
+  backingLocked = false,
 }) => {
   const active =
     status === 'preparing' ||
@@ -161,15 +167,27 @@ const PracticeToolbarImpl: React.FC<PracticeToolbarProps> = ({
   };
 
   // Metronome / count-in toggles: same enablement as before, per mode.
-  const metronomeOn = free ? settings.metronome : settings.metronome || settings.backing === 'none';
-  const metronomeDisabled = free ? active : settings.backing === 'none';
+  const recordingClickless = recordingPlays && !free;
+  let metronomeOn = free ? settings.metronome : settings.metronome || settings.backing === 'none';
+  let metronomeDisabled = free ? active : settings.backing === 'none';
   let metronomeLabel = 'Metronome';
   if (free) {
     metronomeLabel = 'Metronome click (free mode never plays the song)';
+  } else if (recordingClickless) {
+    metronomeOn = false;
+    metronomeDisabled = true;
+    metronomeLabel = 'The song’s recording plays without a metronome';
   } else if (settings.backing === 'none') {
     metronomeLabel = 'Metronome (always on with “Metronome Only” backing)';
   }
   const countInDisabled = free ? active || !settings.metronome : active;
+
+  let backingTitle: string | undefined;
+  if (free) {
+    backingTitle = 'Free mode never plays the song';
+  } else if (backingLocked) {
+    backingTitle = 'Stop playback to switch what the recording plays';
+  }
 
   // Listening always plays the full mix, so the volume stays adjustable then.
   const backingSilent = !listening && (free || settings.backing === 'none');
@@ -341,16 +359,13 @@ const PracticeToolbarImpl: React.FC<PracticeToolbarProps> = ({
           />
         </div>
 
-        <div
-          className="flex items-center gap-2"
-          title={free ? 'Free mode never plays the song' : undefined}
-        >
+        <div className="flex items-center gap-2" title={backingTitle}>
           <FieldLabel>Backing</FieldLabel>
           <PopupButton<BackingMode>
             size="small"
             aria-label="Backing"
             value={settings.backing}
-            disabled={free}
+            disabled={free || backingLocked}
             onChange={(b) => onChange({ backing: b })}
             options={BACKING_ORDER.map((b) => ({ value: b, label: BACKING_LABELS[b] }))}
             className="w-[136px]"

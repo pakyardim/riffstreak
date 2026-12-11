@@ -142,7 +142,8 @@ const AlphaTabViewImpl: React.FC<AlphaTabViewProps> = ({
         rhythmMode: alphaTab.TabRhythmMode.ShowWithBars,
       },
       player: {
-        playerMode: alphaTab.PlayerMode.EnabledSynthesizer,
+        // The synth, or the song's recording once the page gives the score a backing track.
+        playerMode: alphaTab.PlayerMode.EnabledAutomatic,
         soundFont: assetUrl('soundfont/sonivox.sf2'),
         enableCursor: true,
         enableAnimatedBeatCursor: true,

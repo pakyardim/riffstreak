@@ -2,6 +2,7 @@ use reqwest::Client;
 
 pub mod recording;
 mod share;
+mod song_audio;
 mod tone;
 
 use tauri::Manager;
@@ -13,6 +14,7 @@ pub fn run() {
     .plugin(tauri_plugin_sql::Builder::default().build())
     .manage(recording::commands::RecordingState::default())
     .manage(tone::ToneServer::default())
+    .manage(song_audio::SongAudioState::default())
     .setup(|app| {
       if cfg!(debug_assertions) {
         app.handle().plugin(
@@ -43,7 +45,14 @@ pub fn run() {
       recording::commands::recording_take_audio,
       recording::commands::recording_replace_backing,
       recording::commands::recording_reveal,
-      recording::commands::recording_delete
+      recording::commands::recording_delete,
+      song_audio::song_audio_tools,
+      song_audio::song_audio_info,
+      song_audio::song_audio_search,
+      song_audio::song_audio_prepare,
+      song_audio::song_audio_file,
+      song_audio::song_audio_segment,
+      song_audio::song_audio_delete
     ])
     .build(tauri::generate_context!())
     .expect("error while building tauri application")

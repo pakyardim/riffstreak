@@ -68,6 +68,13 @@ export interface RealtimePipelineConfig {
   hitWindowMs: number;
   /** Worst-case delay between an onset happening and it reaching us. Default 150 ms. */
   detectionDelayMs?: number;
+  /**
+   * The player's audio sounds `latencySec` after a play or a seek (the song's recording in
+   * WebKit's audio element, ~0.32 s). Its reported position is extrapolated and then held
+   * meanwhile, so the clock is anchored on when the audio starts and does not follow the reports
+   * for `holdSec` after the play / seek. Without it the reports are followed from the first one.
+   */
+  audioStart?: { latencySec: number; holdSec: number };
 }
 
 export type PositionOutcome = 'anchored' | 'observed' | 'wrap' | 'seek';
@@ -127,6 +134,10 @@ export class RealtimePipeline {
   private jumped = false;
   private finished = false;
   private looping: boolean;
+  /** Input-clock time of `markPlay`. */
+  private playSec: number | null = null;
+  /** Positions reported before this input-clock time are not followed (see `audioStart`). */
+  private holdUntilSec = Number.NEGATIVE_INFINITY;
 
   constructor(cfg: RealtimePipelineConfig) {
     this.cfg = cfg;
@@ -172,6 +183,11 @@ export class RealtimePipeline {
     return this.clock ? this.clock.toSongMs(inputTimeSec) : null;
   }
 
+  /** The player is told to play now (input-clock time): its audio starts `audioStart` later. */
+  markPlay(nowSec: number): void {
+    this.playSec = nowSec;
+  }
+
   /** alphaTab position report (`currentTick` on the playback timeline). */
   onPosition(tick: number, isSeek: boolean, nowSec: number): PositionUpdate {
     // After a stop the player rewinds; that seek is not part of the take.
@@ -179,12 +195,24 @@ export class RealtimePipeline {
       return { outcome: 'observed', results: [] };
     }
     const songMs = this.cfg.tickToMs(tick);
+    const audioStart = this.cfg.audioStart;
     if (!this.clock) {
       const clock = this.cfg.createClock();
-      clock.anchor(songMs, nowSec, this.speed);
+      if (audioStart) {
+        // The report is WebKit's guess; the take's start sounds `latencySec` after play().
+        const playSec = Math.min(this.playSec ?? nowSec, nowSec);
+        clock.anchor(
+          this.cfg.tickToMs(this.passRange.startTick),
+          playSec + audioStart.latencySec,
+          this.speed
+        );
+        this.holdUntilSec = playSec + audioStart.holdSec;
+      } else {
+        clock.anchor(songMs, nowSec, this.speed);
+      }
       this.clock = clock;
       this.lastTick = tick;
-      this.reachedMs = songMs;
+      this.reachedMs = audioStart ? this.cfg.tickToMs(this.passRange.startTick) : songMs;
       this.segmentStartSec = nowSec;
       const early = this.preAnchor;
       this.preAnchor = [];
@@ -199,9 +227,13 @@ export class RealtimePipeline {
     const backwards = tick < this.lastTick;
     const jumped = isSeek && Math.abs(songMs - expected) > SEEK_JUMP_MS;
     if (!backwards && !jumped) {
-      this.clock.observe(songMs, nowSec);
+      const held = nowSec < this.holdUntilSec;
+      if (!held) {
+        this.clock.observe(songMs, nowSec);
+      }
       this.lastTick = tick;
-      this.reachedMs = Math.max(this.reachedMs, songMs);
+      // While held, the report runs ahead of the audio.
+      this.reachedMs = Math.max(this.reachedMs, held ? Math.min(songMs, expected) : songMs);
       return { outcome: 'observed', results: [] };
     }
 
@@ -233,7 +265,13 @@ export class RealtimePipeline {
       flushAtSec: nowSec + Math.max(0, this.latencySec) + this.delaySec,
     };
     const clock = this.cfg.createClock();
-    clock.anchor(songMs, nowSec, this.speed);
+    if (audioStart) {
+      // The audio element goes quiet after a seek and plays the new position this much later.
+      clock.anchor(songMs, nowSec + audioStart.latencySec, this.speed);
+      this.holdUntilSec = nowSec + audioStart.holdSec;
+    } else {
+      clock.anchor(songMs, nowSec, this.speed);
+    }
     this.clock = clock;
     this.lastTick = tick;
     return { outcome: isWrap ? 'wrap' : 'seek', results };

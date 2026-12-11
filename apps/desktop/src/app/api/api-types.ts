@@ -25,7 +25,12 @@ export interface SongPracticeSettings {
   loopEnabled?: boolean;
   /** Semitones the guitar sounds above the score at the input (e.g. +4: E standard for C). */
   tuningOffset?: number;
+  /** What the backing comes from: the tab's synthesizer, or the song's recording when it has one. */
+  backingSource?: BackingSource;
 }
+
+/** `recording`: the original audio (or it without the guitar), aligned with the tab. */
+export type BackingSource = 'tab' | 'recording';
 
 /** What the synth plays while you practice. */
 export type BackingMode = 'full' | 'mute-mine' | 'mine-only' | 'none';

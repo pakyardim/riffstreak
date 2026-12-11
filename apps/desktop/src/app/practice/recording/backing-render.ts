@@ -89,7 +89,7 @@ export function backingExportOptions(
 
 const soundFonts = new Map<string, Promise<Uint8Array>>();
 
-function loadSoundFont(url: string): Promise<Uint8Array> {
+export function loadSoundFont(url: string): Promise<Uint8Array> {
   let bytes = soundFonts.get(url);
   if (bytes === undefined) {
     bytes = fetch(url)

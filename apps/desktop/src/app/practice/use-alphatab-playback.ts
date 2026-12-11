@@ -22,6 +22,11 @@ export interface AlphaTabPlaybackConfig {
   range: TickRange | null;
   looping: boolean;
   metronomeVolume?: number;
+  /**
+   * The song's recording plays (alphaTab's backing-track player): it has no metronome and no
+   * count-in (the page counts in itself), and its volume is the master volume.
+   */
+  recording?: boolean;
 }
 
 /**
@@ -80,6 +85,7 @@ export function useAlphaTabPlayback(cfg: AlphaTabPlaybackConfig): void {
     range,
     looping,
     metronomeVolume = DEFAULT_METRONOME_VOLUME,
+    recording = false,
   } = cfg;
 
   useEffect(() => {
@@ -90,15 +96,15 @@ export function useAlphaTabPlayback(cfg: AlphaTabPlaybackConfig): void {
 
   useEffect(() => {
     if (api) {
-      api.metronomeVolume = metronome ? metronomeVolume : 0;
+      api.metronomeVolume = metronome && !recording ? metronomeVolume : 0;
     }
-  }, [api, metronome, metronomeVolume, playerReady]);
+  }, [api, metronome, metronomeVolume, playerReady, recording]);
 
   useEffect(() => {
     if (api) {
-      api.countInVolume = countIn ? metronomeVolume : 0;
+      api.countInVolume = countIn && !recording ? metronomeVolume : 0;
     }
-  }, [api, countIn, metronomeVolume, playerReady]);
+  }, [api, countIn, metronomeVolume, playerReady, recording]);
 
   useEffect(() => {
     if (api && score) {

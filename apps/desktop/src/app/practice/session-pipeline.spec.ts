@@ -193,6 +193,50 @@ describe('RealtimePipeline', () => {
     expect(pipeline.passCount).toBe(2);
   });
 
+  describe('with an audio element that starts late', () => {
+    const audioStart = { latencySec: 0.3, holdSec: 0.9 };
+
+    it('anchors on when the audio sounds, not on the extrapolated reports', () => {
+      const { pipeline, matcher } = makePipeline({ audioStart, startTick: BAR });
+      pipeline.markPlay(10);
+      // WebKit reports the position moving from play() on, then holds it until the audio plays.
+      expect(pipeline.onPosition(BAR + 40, false, 10.05).outcome).toBe('anchored');
+      pipeline.onPosition(BAR + 400, false, 10.4);
+      // Ahead of the audio by 200 ms: followed, this would move the first notes.
+      pipeline.onPosition(BAR + 960, false, 10.6);
+      // The first note of the take, played as the audio comes in.
+      pipeline.onOnset(onset(10.3));
+      pipeline.onOnset(onset(10.55));
+      expect(matcher.pushed).toEqual([
+        { songMs: 2000, pass: 0 },
+        { songMs: 2250, pass: 0 },
+      ]);
+    });
+
+    it('follows the reports again once they hold steady', () => {
+      const { pipeline, matcher } = makePipeline({ audioStart });
+      pipeline.markPlay(0);
+      pipeline.onPosition(0, false, 0.02);
+      // Settled: the audio is 200 ms behind the estimate.
+      pipeline.onPosition(msToTick(800), false, 1.3);
+      pipeline.onOnset(onset(1.3));
+      expect(matcher.pushed).toEqual([{ songMs: 800, pass: 0 }]);
+    });
+
+    it('starts a loop pass when the audio plays the section start again', () => {
+      const range = { startTick: 0, endTick: BAR };
+      const { pipeline, matcher } = makePipeline({ audioStart, range, looping: true });
+      pipeline.markPlay(10);
+      pipeline.onPosition(0, false, 10);
+      pipeline.onPosition(3648, false, 12.2);
+      expect(pipeline.onPosition(0, true, 12.3).outcome).toBe('wrap');
+      // The audio is silent for latencySec after the seek; the next note comes after it.
+      pipeline.onOnset(onset(12.7));
+      pipeline.tick(12.9);
+      expect(matcher.pushed.at(-1)).toEqual({ songMs: 100, pass: 1 });
+    });
+  });
+
   it('treats a seek as a new pass that starts at the seek target', () => {
     const { pipeline, matcher } = makePipeline();
     pipeline.onPosition(0, false, 0);

@@ -3,6 +3,7 @@ import {
   averageSpeed,
   calibrationStats,
   clampSpeed,
+  effectiveBackingSource,
   effectivePlayback,
   formatDuration,
   formatOffsetMs,
@@ -11,6 +12,7 @@ import {
   normalizeBarRange,
   orderTracksForPractice,
   planBacking,
+  recordingInactiveReason,
   practiceTrackLabel,
   resolvePracticeSettings,
   resultTone,
@@ -242,6 +244,15 @@ describe('tracks and settings', () => {
     expect(toSongPracticeSettings(s).tuningOffset).toBe(4);
     expect(sameSettings(s, { ...s, tuningOffset: 0 })).toBe(false);
   });
+
+  it('plays the recording by default and keeps the tab when chosen', () => {
+    const tracks = summary([track({ index: 0 })]);
+    expect(resolvePracticeSettings({}, tracks).backingSource).toBe('recording');
+    expect(resolvePracticeSettings({ backingSource: 'tab' }, tracks).backingSource).toBe('tab');
+    const s = resolvePracticeSettings({ backingSource: 'tab' }, tracks);
+    expect(toSongPracticeSettings(s).backingSource).toBe('tab');
+    expect(sameSettings(s, { ...s, backingSource: 'recording' })).toBe(false);
+  });
 });
 
 describe('backing', () => {
@@ -251,6 +262,22 @@ describe('backing', () => {
     expect(planBacking('mute-mine', all, 1)).toEqual({ mute: [1], unmute: [0, 2] });
     expect(planBacking('mine-only', all, 1)).toEqual({ mute: [0, 2], unmute: [1] });
     expect(planBacking('none', all, 1)).toEqual({ mute: [0, 1, 2], unmute: [] });
+  });
+
+  it('plays the recording only when it is picked, made and heard', () => {
+    const s = {
+      backingSource: 'recording' as const,
+      backing: 'mute-mine' as const,
+      mode: 'realtime' as const,
+    };
+    expect(effectiveBackingSource(s, true)).toBe('recording');
+    expect(effectiveBackingSource(s, false)).toBe('tab');
+    expect(effectiveBackingSource({ ...s, backingSource: 'tab' }, true)).toBe('tab');
+    expect(effectiveBackingSource({ ...s, mode: 'free' }, true)).toBe('tab');
+    expect(effectiveBackingSource({ ...s, backing: 'none' }, true)).toBe('tab');
+    expect(recordingInactiveReason(s)).toBeNull();
+    expect(recordingInactiveReason({ ...s, backing: 'none' })).toMatch(/Metronome Only/);
+    expect(recordingInactiveReason({ ...s, mode: 'free' })).toMatch(/Free mode/);
   });
 
   it('never plays the song in free mode and forces the click for metronome-only', () => {

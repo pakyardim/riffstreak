@@ -39,6 +39,7 @@ import type {
   PracticeMode,
   ReferenceTrack,
   SessionReport,
+  SongClockOptions,
   TickRange,
 } from '@riffstreak/practice-engine';
 
@@ -79,6 +80,19 @@ export interface UsePracticeSessionOptions {
    * instead of practising in silence.
    */
   freeModePlayback: boolean;
+  /**
+   * Realtime takes: count in before `api.play()` instead of alphaTab (its backing-track player has
+   * no count-in). Resolves to true when the song should start, false when `signal` aborted it.
+   */
+  countIn?: ((startTick: number, signal: AbortSignal) => Promise<boolean>) | null;
+  /**
+   * How closely the realtime clock follows the player's positions. The recording's audio element
+   * reports a steady position but holds it while it starts (~0.3 s) and after each seek, so it is
+   * followed closely; the synth's positions jitter and are smoothed (the default).
+   */
+  clockOptions?: SongClockOptions;
+  /** The player's audio starts late after a play or a seek (see `RealtimePipelineConfig`). */
+  audioStart?: { latencySec: number; holdSec: number };
   matchOptions?: Partial<MatchOptions>;
   /** Overrides the calibrated latency from the audio settings (calibration uses 0). */
   latencyOffsetMs?: number;
@@ -149,6 +163,8 @@ interface RuntimeBase {
 interface RealtimeRuntime extends RuntimeBase {
   kind: 'realtime';
   pipeline: RealtimePipeline;
+  /** The page's own count-in, running until the player starts. */
+  countIn?: AbortController;
 }
 
 interface FreeRuntime extends RuntimeBase {
@@ -204,6 +220,9 @@ function stillCountingIn(rt: Runtime): boolean {
  * its count-in also resets alphaTab's sequencer (see `resetPlayerAfterAbortedCountIn`).
  */
 function stopPlayer(api: AlphaTabApi, rt: Runtime): void {
+  if (rt.kind === 'realtime') {
+    rt.countIn?.abort();
+  }
   // Stop unconditionally: the "playing" state may not have arrived from the synth worker yet.
   const playing = rt.kind === 'realtime' || rt.playback;
   if (playing) {
@@ -614,7 +633,7 @@ export function usePracticeSession(options: UsePracticeSessionOptions): UsePract
         const pipeline = new RealtimePipeline({
           totalTicks: ref.totalTicks,
           matcher,
-          createClock: () => new SongClock(),
+          createClock: () => new SongClock(cfg.clockOptions),
           tickToMs: (t) => tickToMs(ref.tempoMap, t),
           msToTick: (ms) => msToTick(ref.tempoMap, ms),
           range: cfg.range,
@@ -623,13 +642,41 @@ export function usePracticeSession(options: UsePracticeSessionOptions): UsePract
           speed: cfg.speed,
           latencyMs,
           hitWindowMs: opts.hitWindowMs,
+          audioStart: cfg.audioStart,
         });
-        runtimeRef.current = { ...base, kind: 'realtime', pipeline };
+        const rt: RealtimeRuntime = { ...base, kind: 'realtime', pipeline };
+        runtimeRef.current = rt;
         api.tickPosition = startTick;
-        if (!api.play()) {
+        const notReady = (): void => {
           runtimeRef.current = null;
           setError('The player is not ready yet. Wait until the sounds have loaded.');
           setPhase('idle');
+        };
+        if (cfg.countIn) {
+          const abort = new AbortController();
+          rt.countIn = abort;
+          setPhase('count-in');
+          void cfg
+            .countIn(startTick, abort.signal)
+            .catch((e: unknown) => {
+              console.warn('[practice] count-in failed', e);
+              return !abort.signal.aborted;
+            })
+            .then((go) => {
+              if (!go || abort.signal.aborted || runtimeRef.current !== rt) {
+                return;
+              }
+              rt.countIn = undefined;
+              pipeline.markPlay(audioRef.current.now());
+              if (!api.play()) {
+                notReady();
+              }
+            });
+          return;
+        }
+        pipeline.markPlay(audioNow.now());
+        if (!api.play()) {
+          notReady();
           return;
         }
         setPhase('count-in');
