@@ -14,6 +14,7 @@ import {
   sliceReference,
   tickRangeToBarRange,
   tickToMs,
+  transposeReference,
 } from './reference';
 
 describe('buildReference', () => {
@@ -223,6 +224,20 @@ describe('buildReference', () => {
       r.events.map((e) => ({ tick: e.tick, ms: e.timeMs, notes: e.notes, legato: e.isLegato }));
     expect(strip(after)).toEqual(strip(before));
     expect(after.totalTicks).toBe(before.totalTicks);
+  });
+});
+
+describe('transposeReference', () => {
+  it('moves pitched notes and keeps strings, frets, dead notes and timing', () => {
+    // Low E open, then a dead note on the low E string.
+    const ref = buildReference(loadTex('0.6.4 x.6.4 2.6.2'), 0);
+    const shifted = transposeReference(ref, 4);
+    expect(shifted.events[0].notes[0]).toMatchObject({ midi: 44, string: 1, fret: 0 });
+    expect(shifted.events[1].notes[0]).toEqual(ref.events[1].notes[0]);
+    expect(shifted.events[2].notes[0]).toMatchObject({ midi: 46, fret: 2 });
+    expect(shifted.events.map((e) => e.timeMs)).toEqual(ref.events.map((e) => e.timeMs));
+    expect(ref.events[0].notes[0].midi).toBe(40);
+    expect(transposeReference(ref, 0)).toBe(ref);
   });
 });
 

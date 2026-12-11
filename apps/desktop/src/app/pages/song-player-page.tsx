@@ -3,6 +3,7 @@ import * as alphaTab from '@coderline/alphatab';
 import {
   barRangeToTickRange,
   buildReference,
+  transposeReference,
   DEFAULT_MATCH_OPTIONS,
   importSongFile,
   SongImportError,
@@ -284,7 +285,11 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
 
   const referenceState = useMemo((): { ref: ReferenceTrack | null; error: string | null } => {
     try {
-      const ref = buildReference(score, settings.trackIndex);
+      // The input hears the guitar's own pitch, also when Logic Pro retunes what the player hears.
+      const ref = transposeReference(
+        buildReference(score, settings.trackIndex),
+        settings.tuningOffset
+      );
       return {
         ref,
         error:
@@ -295,7 +300,7 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
     } catch (e) {
       return { ref: null, error: e instanceof Error ? e.message : 'Could not prepare this track.' };
     }
-  }, [score, settings.trackIndex]);
+  }, [score, settings.trackIndex, settings.tuningOffset]);
   const reference = referenceState.ref;
   const referenceRef = useRef(reference);
   referenceRef.current = reference;
