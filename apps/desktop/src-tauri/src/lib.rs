@@ -41,6 +41,7 @@ pub fn run() {
       recording::commands::recording_list,
       recording::commands::recording_audio,
       recording::commands::recording_take_audio,
+      recording::commands::recording_replace_backing,
       recording::commands::recording_reveal,
       recording::commands::recording_delete
     ])

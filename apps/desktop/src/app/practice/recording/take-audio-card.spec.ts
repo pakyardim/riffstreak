@@ -14,6 +14,7 @@ const take: TakeAudio = {
   source: { kind: 'logic' },
   silent: false,
   hasBacking: true,
+  preparingBacking: false,
   saving: false,
   saved: null,
   error: null,

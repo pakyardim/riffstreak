@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  type BackingRenderer,
   takeTransition,
   type UseTakeRecordingResult,
   useTakeRecording,
@@ -23,12 +24,15 @@ let enabled = true;
 const INPUT: RecordingInput = { deviceName: 'UMC202HD 192k', channel: 'left' };
 /** Where the native recorder says the guitar comes from. */
 let source: RecordingSource = { kind: 'logic' };
+/** Renderer handed out when a take starts (undefined: the page renders nothing). */
+let renderer: BackingRenderer | undefined;
 
 const Probe: React.FC<{ status: PracticeSessionStatus }> = ({ status }) => {
   result = useTakeRecording(
     status,
     () => enabled,
-    () => INPUT
+    () => INPUT,
+    renderer === undefined ? undefined : () => renderer ?? null
   );
   return null;
 };
@@ -89,6 +93,12 @@ function workingRecorder(patch: Partial<RecordingSummary> = {}): void {
       started = null;
       return Promise.resolve(id ? summary(id, patch) : null);
     }
+    if (command === 'recording_replace_backing') {
+      // Raw body: an empty one (no samples) drops the backing.
+      const body = args as Uint8Array;
+      const pathLength = new DataView(body.buffer).getUint32(0, true);
+      return Promise.resolve({ hasBacking: body.length > 8 + pathLength });
+    }
     if (command === 'recording_keep') {
       return Promise.resolve({ id: 'Kept', fileName: 'Kept.m4a', keptAtMs: 1, durationSecs: 42 });
     }
@@ -110,6 +120,7 @@ const TAKE: TakeInfo = {
 beforeEach(() => {
   enabled = true;
   source = { kind: 'logic' };
+  renderer = undefined;
   invokeMock.mockReset();
 });
 
@@ -188,6 +199,55 @@ describe('useTakeRecording', () => {
       mix: 'full',
     });
     expect(result.lastTake).toMatchObject({ saving: false, saved: { id: 'Kept' } });
+  });
+
+  it('replaces the recorded backing with one rendered without the metronome', async () => {
+    let finishRender: (() => void) | null = null;
+    renderer = vi.fn<BackingRenderer>(
+      (sampleRate) =>
+        new Promise((resolve) => {
+          finishRender = () =>
+            resolve({ first: new Int16Array([sampleRate % 7, 1]), looped: null });
+        })
+    );
+    workingRecorder();
+    await render('idle');
+    await render('preparing');
+    await settle();
+    await render('finishing');
+    await settle();
+    expect(renderer).toHaveBeenCalledWith(48_000);
+    expect(result.lastTake).toMatchObject({ hasBacking: true, preparingBacking: true });
+    // Nothing can be kept until the backing is final.
+    act(() => result.keep('x', TAKE, 'full'));
+    expect(commands()).not.toContain('recording_keep');
+
+    await act(async () => {
+      finishRender?.();
+      await Promise.resolve();
+    });
+    await settle();
+    expect(commands()).toContain('recording_replace_backing');
+    expect(result.lastTake).toMatchObject({ hasBacking: true, preparingBacking: false });
+  });
+
+  it('drops the backing when the take played only the metronome or the render fails', async () => {
+    for (const make of [
+      (): BackingRenderer => () => Promise.resolve(null),
+      (): BackingRenderer => () => Promise.reject(new Error('no sounds')),
+    ]) {
+      invokeMock.mockReset();
+      renderer = make();
+      workingRecorder();
+      await render('idle');
+      await render('preparing');
+      await settle();
+      await render('finishing');
+      await settle();
+      await settle();
+      expect(commands()).toContain('recording_replace_backing');
+      expect(result.lastTake).toMatchObject({ hasBacking: false, preparingBacking: false });
+    }
   });
 
   it('keeps the guitar alone when no backing was recorded', async () => {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { backingBody, type RenderedBacking } from './backing-render';
 import {
   type KeptRecording,
   recordingApi,
@@ -9,6 +10,12 @@ import {
   type TakeInfo,
 } from './recording-api';
 import type { PracticeSessionStatus } from '../use-practice-session';
+
+/**
+ * Renders the backing of the take that is starting, without the metronome, at the recording's
+ * sample rate; resolves to null when the take played nothing of the song (the metronome only).
+ */
+export type BackingRenderer = (sampleRate: number) => Promise<RenderedBacking | null>;
 
 /** What the REC indicator shows while a take runs. */
 export type LiveRecording =
@@ -28,6 +35,8 @@ export interface TakeAudio {
   silent: boolean;
   /** A 'full' mix (with RiffStreak's backing track) can be played and kept. */
   hasBacking: boolean;
+  /** The backing is being rendered again without the metronome; it cannot be kept yet. */
+  preparingBacking: boolean;
   saving: boolean;
   saved: KeptRecording | null;
   error: string | null;
@@ -41,6 +50,7 @@ export function keptTakeAudio(recording: KeptRecording): TakeAudio {
     source: null,
     silent: false,
     hasBacking: false,
+    preparingBacking: false,
     saving: false,
     saved: recording,
     error: null,
@@ -81,6 +91,27 @@ export function takeTransition(
   return null;
 }
 
+/**
+ * Replaces the take's recorded backing (with the metronome) by `renderer`'s. Resolves to whether
+ * the take still has a backing; on any failure the backing is dropped rather than kept with
+ * the metronome.
+ */
+async function replaceBacking(
+  path: string,
+  sampleRate: number,
+  renderer: BackingRenderer
+): Promise<boolean> {
+  try {
+    const rendered = await renderer(sampleRate);
+    const result = await recordingApi.replaceBacking(backingBody(path, rendered));
+    return result.hasBacking;
+  } catch (e) {
+    console.warn('[recording] backing without the metronome failed', recordingError(e, ''));
+    await recordingApi.replaceBacking(backingBody(path, null)).catch(() => undefined);
+    return false;
+  }
+}
+
 function newTakeId(): string {
   const random =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -99,12 +130,21 @@ function newTakeId(): string {
 export function useTakeRecording(
   status: PracticeSessionStatus,
   isEnabled: () => boolean,
-  input: () => RecordingInput | null
+  input: () => RecordingInput | null,
+  /**
+   * Read when each take starts. Without it the recorded backing is kept as it is (with the
+   * metronome); a renderer replaces it with one rendered without the metronome.
+   */
+  backing?: () => BackingRenderer | null
 ): UseTakeRecordingResult {
   const isEnabledRef = useRef(isEnabled);
   isEnabledRef.current = isEnabled;
   const inputRef = useRef(input);
   inputRef.current = input;
+  const backingRef = useRef(backing);
+  backingRef.current = backing;
+  /** Renderer of the take being recorded. */
+  const rendererRef = useRef<BackingRenderer | null>(null);
   const [live, setLive] = useState<LiveRecording>({ state: 'off' });
   const [lastTake, setLastTake] = useState<TakeAudio | null>(null);
   const lastTakeRef = useRef(lastTake);
@@ -143,6 +183,7 @@ export function useTakeRecording(
       takeRef.current = id;
       setLive({ state: 'starting' });
       const takeInput = inputRef.current();
+      rendererRef.current = backingRef.current?.() ?? null;
       enqueue(async () => {
         if (takeRef.current !== id) {
           return; // The take already ended.
@@ -160,7 +201,9 @@ export function useTakeRecording(
       });
     } else if (change === 'end') {
       const id = takeRef.current;
+      const renderer = rendererRef.current;
       takeRef.current = null;
+      rendererRef.current = null;
       setLive({ state: 'off' });
       if (id == null) {
         return;
@@ -170,16 +213,28 @@ export function useTakeRecording(
         if (!mounted.current || summary?.sessionId !== id) {
           return;
         }
+        const preparing = summary.hasBacking && renderer != null && !summary.silent;
         setLastTake({
           path: summary.path,
           durationSecs: summary.durationSecs,
           source: summary.source,
           silent: summary.silent,
           hasBacking: summary.hasBacking,
+          preparingBacking: preparing,
           saving: false,
           saved: null,
           error: null,
         });
+        if (preparing) {
+          // Not queued: the next take must not wait for the render.
+          void replaceBacking(summary.path, summary.sampleRate, renderer).then((hasBacking) => {
+            if (mounted.current) {
+              setLastTake((t) =>
+                t?.path === summary.path ? { ...t, hasBacking, preparingBacking: false } : t
+              );
+            }
+          });
+        }
       });
     }
   }, [status, enqueue]);
@@ -200,7 +255,7 @@ export function useTakeRecording(
 
   const keep = useCallback((name: string, take: TakeInfo, mix: RecordingMix) => {
     const current = lastTakeRef.current;
-    if (!current || current.saving || current.saved || current.silent) {
+    if (!current || current.saving || current.saved || current.silent || current.preparingBacking) {
       return;
     }
     const update = (patch: Partial<TakeAudio>): void => {

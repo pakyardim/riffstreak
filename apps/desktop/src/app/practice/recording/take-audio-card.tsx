@@ -54,7 +54,9 @@ export const TakeAudioCard: React.FC<TakeAudioCardProps> = ({ audio, onSave, onR
   let mix: RecordingMix = 'guitar';
   if (audio.saved) {
     mix = audio.saved.mix;
-  } else if (audio.hasBacking) {
+  } else if (audio.hasBacking && !audio.preparingBacking) {
+    // While the backing is rendered again, only the guitar is final (the recorded backing
+    // still has the metronome).
     mix = chosen;
   }
   const source = takeSource(audio, mix);
@@ -71,6 +73,8 @@ export const TakeAudioCard: React.FC<TakeAudioCardProps> = ({ audio, onSave, onR
   let note: string;
   if (audio.silent) {
     note = silentNote(audio);
+  } else if (audio.preparingBacking) {
+    note = 'Preparing the backing track without the metronome…';
   } else if (audio.saved) {
     const withBacking = audio.saved.mix === 'full' ? ', with the backing track' : '';
     note = `Saved as “${audio.saved.fileName}”${withBacking}. Find it under History → Recordings.`;
@@ -86,10 +90,10 @@ export const TakeAudioCard: React.FC<TakeAudioCardProps> = ({ audio, onSave, onR
           className="mb-2.5"
           size="small"
           aria-label="Mix"
-          value={mix}
+          value={audio.preparingBacking ? chosen : mix}
           onChange={changeMix}
           options={MIX_OPTIONS}
-          disabled={audio.saving || audio.saved != null}
+          disabled={audio.saving || audio.saved != null || audio.preparingBacking}
         />
       ) : null}
       {audio.silent ? null : (

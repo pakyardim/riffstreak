@@ -5,6 +5,7 @@
 //! macOS pipeline: `process_tap` (Core Audio real-time thread) -> lock-free ring -> `recorder`
 //! (writer thread) -> `wav`. Other platforms report recording as unsupported.
 
+pub mod backing;
 pub mod commands;
 #[cfg(target_os = "macos")]
 pub mod devices;

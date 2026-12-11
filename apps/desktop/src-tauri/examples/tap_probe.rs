@@ -55,6 +55,7 @@ mod probe {
         let mut input: Option<InputChoice> = None;
         let mut channel = InputChannel::Left;
         let mut request = false;
+        let mut replace_backing: Option<PathBuf> = None;
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             match arg.as_str() {
@@ -85,6 +86,9 @@ mod probe {
                 }
                 "--seconds" => seconds = value()?.parse().map_err(|_| "bad --seconds")?,
                 "--out" => dir = PathBuf::from(value()?),
+                // A 16-bit stereo WAV at the take's rate: put it in place of the app stem after
+                // recording (what the app does with the backing rendered without the metronome).
+                "--replace-backing" => replace_backing = Some(PathBuf::from(value()?)),
                 other => return Err(format!("unknown argument {other}")),
             }
         }
@@ -168,6 +172,18 @@ mod probe {
         }
         if summary.peak == 0.0 {
             println!("            all silence: nothing played, or the permission is missing");
+        }
+        if let Some(file) = replace_backing {
+            let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let samples: Vec<i16> =
+                bytes[44..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+            let original = summary.path.with_extension("orig.wav");
+            std::fs::copy(&summary.path, &original).map_err(|e| e.to_string())?;
+            println!("original:   {}", original.display());
+            let started = std::time::Instant::now();
+            let replaced = app_lib::recording::backing::replace(&summary.path, &samples, None)
+                .map_err(|e| format!("replace: {e}"))?;
+            println!("replaced:   {replaced:?} in {:.2}s", started.elapsed().as_secs_f64());
         }
         Ok(())
     }

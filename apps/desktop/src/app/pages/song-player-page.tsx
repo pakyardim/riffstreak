@@ -44,6 +44,7 @@ import {
   sameSettings,
   toSongPracticeSettings,
 } from '../practice/practice-utils';
+import { renderBacking, type TakeBacking } from '../practice/recording/backing-render';
 import {
   type RecordingInput,
   recordingInputOf,
@@ -53,7 +54,8 @@ import {
 } from '../practice/recording/recording-api';
 import { RecordingIndicator } from '../practice/recording/recording-indicator';
 import { readTakeRecordingEnabled } from '../practice/recording/recording-settings';
-import { useTakeRecording } from '../practice/recording/use-take-recording';
+import { type BackingRenderer, useTakeRecording } from '../practice/recording/use-take-recording';
+import { resolveStartTick } from '../practice/session-helpers';
 import { SessionReportPanel } from '../practice/session-report';
 import { NoticeBar } from '../practice/ui/notice-bar';
 import { useAlphaTabPlayback } from '../practice/use-alphatab-playback';
@@ -577,7 +579,35 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
   const audioRef = useRef(audio);
   audioRef.current = audio;
   const takeInput = useCallback((): RecordingInput => recordingInputOf(audioRef.current), []);
-  const takeRecording = useTakeRecording(session.status, readTakeRecordingEnabled, takeInput);
+  // The recording holds what RiffStreak played, metronome included: each take's backing is
+  // rendered again without it, from what the take plays (read when the take starts).
+  const takeBacking = useCallback((): BackingRenderer | null => {
+    const ref = referenceRef.current;
+    if (!api || !ref) {
+      return null;
+    }
+    const s = settingsRef.current;
+    const played = effectivePlayback(s, { listening: false });
+    if (played.backing === 'none') {
+      return () => Promise.resolve(null);
+    }
+    const take: TakeBacking = {
+      trackIndex: s.trackIndex,
+      backing: played.backing,
+      backingVolume: s.backingVolume,
+      speed: s.speed,
+      startTick: resolveStartTick(api.tickPosition, ref, range),
+      endTick: range?.endTick ?? ref.totalTicks,
+      looping: s.loopEnabled && s.mode === 'realtime',
+    };
+    return (sampleRate) => renderBacking(api, score, take, sampleRate);
+  }, [api, score, range]);
+  const takeRecording = useTakeRecording(
+    session.status,
+    readTakeRecordingEnabled,
+    takeInput,
+    takeBacking
+  );
   const { keep: keepTakeAudio, live: liveRecording } = takeRecording;
   // Stable element, so the memoized toolbar only re-renders when the lamp changes.
   const recordingLamp = useMemo(() => <RecordingIndicator live={liveRecording} />, [liveRecording]);

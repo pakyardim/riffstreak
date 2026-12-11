@@ -136,6 +136,12 @@ export const recordingApi = {
   /** `mix` of an unkept take as a stereo WAV (`audio/wav`), to listen before keeping it. */
   takeAudio: (path: string, mix: RecordingMix): Promise<ArrayBuffer> =>
     invoke<ArrayBuffer>('recording_take_audio', { path, mix }),
+  /**
+   * Puts the backing rendered without the metronome in place of the take's recorded app audio
+   * (`backingBody`); with no samples the take keeps the guitar only.
+   */
+  replaceBacking: (body: Uint8Array): Promise<{ hasBacking: boolean }> =>
+    invoke<{ hasBacking: boolean }>('recording_replace_backing', body),
   reveal: (id: string): Promise<void> => invoke<void>('recording_reveal', { id }),
   remove: (id: string): Promise<void> => invoke<void>('recording_delete', { id }),
 };
