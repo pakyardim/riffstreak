@@ -207,23 +207,26 @@ describe('renderBacking', () => {
 });
 
 describe('backingBody', () => {
-  it('packs the path, then each render as its pass sizes and samples', () => {
-    const body = backingBody('/a/ü.wav', {
-      first: new Int16Array([1, -2, 3, -4]),
-      looped: new Int16Array([5, 6]),
-      played: { first: new Int16Array([7, 8]), looped: null },
-    });
+  it('packs the path, then each stem as its played gain, pass sizes and samples', () => {
+    const body = backingBody('/a/ü.wav', [
+      { kind: 'song', played: 1, first: new Int16Array([1, -2, 3, -4]), looped: new Int16Array([5, 6]) },
+      { kind: 'part', played: 0.25, first: new Int16Array([7, 8]), looped: null },
+    ]);
     const view = new DataView(body.buffer);
     const pathLength = view.getUint32(0, true);
     expect(new TextDecoder().decode(body.slice(4, 4 + pathLength))).toBe('/a/ü.wav');
     const words = (from: number, n: number, read: (at: number) => number, size: number) =>
       Array.from({ length: n }, (_, i) => read(from + i * size));
+    const u32 = (o: number) => view.getUint32(o, true);
+    const i16 = (o: number) => view.getInt16(o, true);
     const at = 4 + pathLength;
-    expect(words(at, 2, (o) => view.getUint32(o, true), 4)).toEqual([2, 1]);
-    expect(words(at + 8, 6, (o) => view.getInt16(o, true), 2)).toEqual([1, -2, 3, -4, 5, 6]);
-    expect(words(at + 20, 2, (o) => view.getUint32(o, true), 4)).toEqual([1, 0]);
-    expect(words(at + 28, 2, (o) => view.getInt16(o, true), 2)).toEqual([7, 8]);
-    expect(body.length).toBe(at + 32);
-    expect(backingBody('/x.wav', null).length).toBe(4 + 6);
+    expect(view.getFloat32(at, true)).toBe(1);
+    expect(words(at + 4, 2, u32, 4)).toEqual([2, 1]);
+    expect(words(at + 12, 6, i16, 2)).toEqual([1, -2, 3, -4, 5, 6]);
+    expect(view.getFloat32(at + 24, true)).toBe(0.25);
+    expect(words(at + 28, 2, u32, 4)).toEqual([1, 0]);
+    expect(words(at + 36, 2, i16, 2)).toEqual([7, 8]);
+    expect(body.length).toBe(at + 40);
+    expect(backingBody('/x.wav', []).length).toBe(4 + 6);
   });
 });

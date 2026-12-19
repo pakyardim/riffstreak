@@ -1,8 +1,9 @@
-//! Stereo mixes of a take WAV: the guitar alone, or the guitar with what RiffStreak played (the
-//! backing track, metronome and count-in), balanced as the player heard them.
+//! Stereo mixes of a take WAV: the guitar and the take's other stems, each at its own gain.
 //!
 //! Take layout: channels 0-1 are the guitar (Logic Pro). A 4-channel take adds RiffStreak's own
 //! output on channels 2-3, sample-aligned with the guitar (both come from the same capture).
+//! After the take the page can replace that with stems rendered again (`backing::replace`): the
+//! song without its own part, and that part, a stereo pair each from channel 2 on.
 
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
@@ -12,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::wav::{header_bytes, HEADER_LEN};
 
-/// Which stems a mix contains.
+/// What a kept recording holds, as the library names it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mix {
@@ -26,6 +27,51 @@ pub enum Mix {
 pub const GUITAR_CHANNELS: std::ops::Range<usize> = 0..2;
 /// Channels of a 4-channel take that hold RiffStreak's own output.
 pub const APP_CHANNELS: std::ops::Range<usize> = 2..4;
+/// Stereo stems a take holds at most besides the guitar.
+pub const MAX_STEMS: usize = 3;
+/// Highest gain of a stem in a mix.
+const MAX_GAIN: f32 = 2.0;
+
+/// Gain of each stem in a take's stereo mix: the guitar, then the take's other stems in channel
+/// order (missing ones are left out). The sum is turned down as a whole if it would clip.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MixGains {
+    pub guitar: f32,
+    #[serde(default)]
+    pub stems: Vec<f32>,
+}
+
+impl MixGains {
+    pub fn guitar_only() -> Self {
+        Self { guitar: 1.0, stems: Vec::new() }
+    }
+
+    /// Every stem at full level.
+    pub fn full() -> Self {
+        Self { guitar: 1.0, stems: vec![1.0; MAX_STEMS] }
+    }
+
+    /// Whether more than the guitar is heard.
+    pub fn kind(&self) -> Mix {
+        if self.stems.iter().any(|g| *g > 0.0) {
+            Mix::Full
+        } else {
+            Mix::Guitar
+        }
+    }
+
+    /// The gain of each of a take's `channels` (stereo pairs share theirs).
+    fn per_channel(&self, channels: usize) -> Vec<f32> {
+        let clamp = |g: f32| if g.is_finite() { g.clamp(0.0, MAX_GAIN) } else { 0.0 };
+        (0..channels)
+            .map(|c| match c / 2 {
+                0 => clamp(self.guitar),
+                stem => self.stems.get(stem - 1).copied().map_or(0.0, clamp),
+            })
+            .collect()
+    }
+}
 
 /// A summed mix louder than this (just under full scale) is turned down as a whole.
 const MIX_CEILING: f32 = 0.98 * i16::MAX as f32;
@@ -55,7 +101,7 @@ fn open(path: &Path) -> io::Result<TakeWav> {
     let channels = usize::from(u16::from_le_bytes([header[22], header[23]]));
     let sample_rate = field(24);
     let bits = u16::from_le_bytes([header[34], header[35]]);
-    if sample_rate == 0 || bits != 16 || !(channels == 2 || channels == 4) {
+    if sample_rate == 0 || bits != 16 || channels < 2 || channels % 2 != 0 || channels > 2 + 2 * MAX_STEMS {
         return Err(invalid("unsupported recording format"));
     }
     let on_disk = file.metadata()?.len().saturating_sub(HEADER_LEN as u64);
@@ -90,31 +136,38 @@ fn for_each_chunk(take: &mut TakeWav, mut each: impl FnMut(&[i16])) -> io::Resul
     Ok(())
 }
 
-/// Writes `mix` of the take at `path` as a 16-bit stereo WAV into `out`. A 2-channel take has
-/// only the guitar, so every mix of it is the guitar. Returns the number of frames.
-pub fn write_mix(path: &Path, mix: Mix, out: &mut impl Write) -> io::Result<u64> {
+/// Writes the mix of the take at `path` with `gains` as a 16-bit stereo WAV into `out`. Returns
+/// the number of frames.
+pub fn write_mix(path: &Path, gains: &MixGains, out: &mut impl Write) -> io::Result<u64> {
     let mut take = open(path)?;
-    let with_app = mix == Mix::Full && take.channels == 4;
+    let channels = take.channels;
+    let gain_of = gains.per_channel(channels);
+    let mix_frame = |frame: &[i16], scale: f32| -> (f32, f32) {
+        let (mut left, mut right) = (0.0_f32, 0.0_f32);
+        for (pair, gain) in frame.chunks_exact(2).zip(gain_of.chunks_exact(2)) {
+            left += f32::from(pair[0]) * gain[0];
+            right += f32::from(pair[1]) * gain[1];
+        }
+        (left * scale, right * scale)
+    };
 
-    // Guitar and backing can add up past full scale: find the loudest summed sample first.
-    let mut gain = 1.0_f32;
-    if with_app {
-        let mut peak = 0_i32;
+    // The stems can add up past full scale: find the loudest summed sample first.
+    let mut scale = 1.0_f32;
+    if gain_of.iter().skip(2).any(|g| *g > 0.0) || gain_of[0] > 1.0 {
+        let mut peak = 0.0_f32;
         for_each_chunk(&mut take, |samples| {
-            for frame in samples.chunks_exact(4) {
-                let left = i32::from(frame[0]) + i32::from(frame[2]);
-                let right = i32::from(frame[1]) + i32::from(frame[3]);
+            for frame in samples.chunks_exact(channels) {
+                let (left, right) = mix_frame(frame, 1.0);
                 peak = peak.max(left.abs()).max(right.abs());
             }
         })?;
-        if peak as f32 > MIX_CEILING {
-            gain = MIX_CEILING / peak as f32;
+        if peak > MIX_CEILING {
+            scale = MIX_CEILING / peak;
         }
     }
 
     let data_bytes = u32::try_from(take.frames * 4).map_err(|_| invalid("recording too long"))?;
     out.write_all(&header_bytes(take.sample_rate, 2, data_bytes))?;
-    let channels = take.channels;
     let mut bytes = Vec::with_capacity(CHUNK_FRAMES * 4);
     let mut result = Ok(());
     for_each_chunk(&mut take, |samples| {
@@ -123,16 +176,11 @@ pub fn write_mix(path: &Path, mix: Mix, out: &mut impl Write) -> io::Result<u64>
         }
         bytes.clear();
         for frame in samples.chunks_exact(channels) {
-            let (left, right) = if with_app {
-                let mixed = |a: i16, b: i16| {
-                    ((f32::from(a) + f32::from(b)) * gain).round().clamp(-32768.0, 32767.0) as i16
-                };
-                (mixed(frame[0], frame[2]), mixed(frame[1], frame[3]))
-            } else {
-                (frame[0], frame[1])
-            };
-            bytes.extend_from_slice(&left.to_le_bytes());
-            bytes.extend_from_slice(&right.to_le_bytes());
+            let (left, right) = mix_frame(frame, scale);
+            for value in [left, right] {
+                let sample = value.round().clamp(-32768.0, 32767.0) as i16;
+                bytes.extend_from_slice(&sample.to_le_bytes());
+            }
         }
         result = out.write_all(&bytes);
     })?;
@@ -148,12 +196,12 @@ pub(super) fn read_take(path: &Path) -> io::Result<(u32, usize, Vec<i16>)> {
     Ok((take.sample_rate, take.channels, all))
 }
 
-/// `mix` of the take as the bytes of a stereo WAV file (for a Blob URL).
-pub fn mix_bytes(path: &Path, mix: Mix) -> io::Result<Vec<u8>> {
+/// The mix of the take with `gains` as the bytes of a stereo WAV file (for a Blob URL).
+pub fn mix_bytes(path: &Path, gains: &MixGains) -> io::Result<Vec<u8>> {
     let take = open(path)?;
     let mut out = Vec::with_capacity(HEADER_LEN + take.frames as usize * 4);
     drop(take);
-    write_mix(path, mix, &mut out)?;
+    write_mix(path, gains, &mut out)?;
     Ok(out)
 }
 
@@ -188,14 +236,14 @@ mod tests {
     #[test]
     fn guitar_mix_keeps_only_the_first_two_channels() {
         let path = take("guitar.wav", 4, &[0.5, -0.5, 0.25, 0.25, 0.0, 0.5, 0.25, 0.25]);
-        let wav = mix_bytes(&path, Mix::Guitar).unwrap();
+        let wav = mix_bytes(&path, &MixGains::guitar_only()).unwrap();
         assert_eq!(stereo_samples(&wav), vec![HALF, -HALF, 0, HALF]);
     }
 
     #[test]
     fn full_mix_adds_the_app_audio() {
         let path = take("full.wav", 4, &[0.25, -0.25, 0.25, 0.0]);
-        let wav = mix_bytes(&path, Mix::Full).unwrap();
+        let wav = mix_bytes(&path, &MixGains::full()).unwrap();
         assert_eq!(stereo_samples(&wav), vec![HALF, -8192]);
     }
 
@@ -203,7 +251,7 @@ mod tests {
     fn a_full_mix_that_would_clip_is_turned_down_as_a_whole() {
         // 0.75 + 0.75 = 1.5: scaled to the ceiling, the quieter frame by the same factor.
         let path = take("loud.wav", 4, &[0.75, 0.0, 0.75, 0.0, 0.25, 0.0, 0.25, 0.0]);
-        let samples = stereo_samples(&mix_bytes(&path, Mix::Full).unwrap());
+        let samples = stereo_samples(&mix_bytes(&path, &MixGains::full()).unwrap());
         assert!((f32::from(samples[0]) - MIX_CEILING).abs() <= 1.0, "{samples:?}");
         let ratio = f32::from(samples[2]) / f32::from(samples[0]);
         assert!((ratio - 1.0 / 3.0).abs() < 1e-3, "{samples:?}");
@@ -212,8 +260,8 @@ mod tests {
     #[test]
     fn a_guitar_only_take_is_the_same_in_every_mix() {
         let path = take("stereo.wav", 2, &[0.5, -0.5]);
-        assert_eq!(mix_bytes(&path, Mix::Full).unwrap(), mix_bytes(&path, Mix::Guitar).unwrap());
-        assert_eq!(stereo_samples(&mix_bytes(&path, Mix::Full).unwrap()), vec![HALF, -HALF]);
+        assert_eq!(mix_bytes(&path, &MixGains::full()).unwrap(), mix_bytes(&path, &MixGains::guitar_only()).unwrap());
+        assert_eq!(stereo_samples(&mix_bytes(&path, &MixGains::full()).unwrap()), vec![HALF, -HALF]);
     }
 
     #[test]
@@ -222,18 +270,37 @@ mod tests {
         let samples: Vec<f32> =
             (0..frames).flat_map(|i| [(i % 100) as f32 / 1000.0, 0.0, 0.01, 0.0]).collect();
         let path = take("long.wav", 4, &samples);
-        let out = stereo_samples(&mix_bytes(&path, Mix::Full).unwrap());
+        let out = stereo_samples(&mix_bytes(&path, &MixGains::full()).unwrap());
         assert_eq!(out.len(), frames * 2);
         let expected = ((99.0 / 1000.0 + 0.01) * f32::from(i16::MAX)).round() as i16;
         assert!((out[99 * 2] - expected).abs() <= 1);
     }
 
     #[test]
+    fn mixes_each_stem_at_its_gain() {
+        // Guitar 0.25, song 0.5, part 0.25 (left channel; right silent).
+        let path = take("stems.wav", 6, &[0.25, 0.0, 0.5, 0.0, 0.25, 0.0]);
+        let mix = |guitar: f32, stems: Vec<f32>| {
+            stereo_samples(&mix_bytes(&path, &MixGains { guitar, stems }).unwrap())[0]
+        };
+        assert_eq!(mix(1.0, vec![1.0, 0.0]), 24576); // 0.75
+        assert_eq!(mix(1.0, vec![0.5, 1.0]), HALF + 8192); // 0.25 + 0.25 + 0.25
+        assert_eq!(mix(0.0, vec![0.0, 0.5]), 4096);
+        // A missing stem gain is silent; a bad one too.
+        assert_eq!(mix(1.0, vec![]), 8192);
+        assert_eq!(mix(f32::NAN, vec![f32::INFINITY, 0.0]), 0);
+        assert_eq!(MixGains { guitar: 1.0, stems: vec![0.0, 0.0] }.kind(), Mix::Guitar);
+        assert_eq!(MixGains { guitar: 1.0, stems: vec![0.0, 0.3] }.kind(), Mix::Full);
+    }
+
+    #[test]
     fn rejects_files_that_are_not_takes() {
         let path = temp_path("junk.wav");
         std::fs::write(&path, b"not a wav file at all, just some text bytes here..").unwrap();
-        assert!(mix_bytes(&path, Mix::Guitar).is_err());
+        assert!(mix_bytes(&path, &MixGains::guitar_only()).is_err());
         let mono = take("mono.wav", 1, &[0.1]);
-        assert!(mix_bytes(&mono, Mix::Guitar).is_err());
+        assert!(mix_bytes(&mono, &MixGains::guitar_only()).is_err());
+        let odd = take("odd.wav", 3, &[0.1, 0.1, 0.1]);
+        assert!(mix_bytes(&odd, &MixGains::guitar_only()).is_err());
     }
 }

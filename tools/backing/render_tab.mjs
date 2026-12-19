@@ -1,10 +1,13 @@
 // Renders a Guitar Pro file with alphaTab's own synth (as RiffStreak plays it, no metronome) and
 // writes the played bar timeline: node render_tab.mjs <file.gp> <soundfont.sf2> <out-prefix>
 // Optional 4th arg: sync points JSON (flat) -> renders warped onto the recording's time axis.
+// Optional 5th arg: track indexes to render, comma-separated (e.g. 4,3); the others are silent.
 import * as alphaTab from '@coderline/alphatab';
 import fs from 'node:fs';
 
-const [gpPath, sfPath, outPrefix, syncPath] = process.argv.slice(2);
+const [gpPath, sfPath, outPrefix, syncArg, tracksArg] = process.argv.slice(2);
+const syncPath = syncArg && syncArg !== '-' ? syncArg : undefined;
+const onlyTracks = tracksArg ? new Set(tracksArg.split(',').map(Number)) : null;
 const settings = new alphaTab.Settings();
 const score = alphaTab.importer.ScoreLoader.loadScoreFromBytes(new Uint8Array(fs.readFileSync(gpPath)), settings);
 if (syncPath) score.applyFlatSyncPoints(JSON.parse(fs.readFileSync(syncPath, 'utf8')));
@@ -51,6 +54,13 @@ options.masterVolume = 1;
 options.metronomeVolume = 0;
 options.useSyncPoints = !!syncPath;
 options.soundFonts = [new Uint8Array(fs.readFileSync(sfPath))];
+if (onlyTracks) {
+  for (const track of score.tracks) {
+    const volume = onlyTracks.has(track.index) ? 1 : 0;
+    options.trackVolume.set(track.playbackInfo.primaryChannel, volume);
+    options.trackVolume.set(track.playbackInfo.secondaryChannel, volume);
+  }
+}
 // AlphaSynth wants an output device; exportAudio never plays through it.
 const noop = { on() {}, off() {} };
 const silentOutput = { sampleRate: 44100, ready: noop, sampleRequest: noop, samplesPlayed: noop, open() {} };

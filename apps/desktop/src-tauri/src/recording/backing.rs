@@ -1,20 +1,20 @@
-//! A take's backing without the metronome. RiffStreak plays the backing track, metronome and
-//! count-in as one stream, so the recorded app stem (channels 2-3) holds all of them. After the
-//! take the page renders the backing again without the metronome; this lines that render up
-//! with the recorded stem and puts it in the stem's place.
+//! A take's backing without the metronome, in stems. RiffStreak plays the backing track,
+//! metronome and count-in as one stream, so the recorded app stem (channels 2-3) holds all of
+//! them. After the take the page renders the backing again without the metronome, in stems (the
+//! song without its own part, and that part); this lines them up with the recorded stem and puts
+//! them in its place, a stereo pair each, so the take's mix can be set afterwards.
 //!
 //! The render is one pass from where the take started, plus, for a looping take, one pass of the
 //! loop. Each pass is found in the recording on its own (a loop restarts with a small gap), by
 //! correlating loudness envelopes and then the samples around the best envelope match.
 //!
-//! The backing put in may leave out part of what played (the song's own guitar, so a take
-//! practised over the full song keeps only the player's guitar over the rest): then the page also
-//! renders what played, and the passes are found and the level matched with that render.
+//! The stems are found, and their level matched, by what played: their sum, each at the gain it
+//! played at (one may not have played at all; it is placed with the others).
 
 use std::io;
 use std::path::Path;
 
-use super::mix::{read_take, APP_CHANNELS};
+use super::mix::{read_take, APP_CHANNELS, GUITAR_CHANNELS, MAX_STEMS};
 use super::wav::header_bytes;
 
 /// Envelope frames per second for the coarse search.
@@ -62,28 +62,56 @@ impl Render {
     }
 }
 
-/// Puts `kept` in place of the take's app stem, as many loop passes as the recording holds. The
-/// passes are found, and the level matched, with `played`: the render of what the take played,
-/// when `kept` leaves part of it out (the song's guitar); `kept` itself when None. None when the
-/// take has no app stem or the backing could not be found in it (the take is left unchanged).
-pub fn replace(path: &Path, kept: &Render, played: Option<&Render>) -> io::Result<Option<Replaced>> {
-    let (rate, channels, mut samples) = read_take(path)?;
-    let played = played.unwrap_or(kept);
-    if channels != 4 || kept.first.len() < 2 || played.first.len() < 2 {
+/// One stem of a take's backing, and its gain in what the take played (0: it was not heard).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Stem {
+    pub render: Render,
+    pub played: f32,
+}
+
+/// What played: the stems summed at their played gains.
+fn played_render(stems: &[Stem]) -> Render {
+    let sum = |pass: &dyn Fn(&Render) -> Option<&[i16]>| -> Vec<i16> {
+        let len = stems.iter().filter_map(|s| pass(&s.render)).map(<[i16]>::len).max().unwrap_or(0);
+        let mut out = vec![0.0_f32; len];
+        for stem in stems {
+            for (o, v) in out.iter_mut().zip(pass(&stem.render).unwrap_or(&[])) {
+                *o += f32::from(*v) * stem.played;
+            }
+        }
+        out.into_iter().map(|v| v.round().clamp(-32768.0, 32767.0) as i16).collect()
+    };
+    let looped = sum(&|r: &Render| r.looped.as_deref());
+    Render { first: sum(&|r: &Render| Some(r.first.as_slice())), looped: Some(looped).filter(|l| !l.is_empty()) }
+}
+
+/// Puts `stems` in place of the take's app stem, as many loop passes as the recording holds: the
+/// take gets a stereo pair per stem from channel 2 on. None when the take has no app stem, nothing
+/// of the stems played or what played could not be found in it (the take is left unchanged).
+pub fn replace(path: &Path, stems: &[Stem]) -> io::Result<Option<Replaced>> {
+    let (rate, channels, samples) = read_take(path)?;
+    let audible = stems.iter().any(|s| s.played > 0.0 && s.render.first.len() >= 2);
+    if channels != 4 || !audible || stems.len() > MAX_STEMS {
         return Ok(None);
     }
-    let Some(starts) = place(rate, &samples, played) else {
+    let played = played_render(stems);
+    let Some(starts) = place(rate, &samples, &played) else {
         return Ok(None);
     };
     let frames = samples.len() / 4;
-    let gain = fitted_gain(&samples, &placed_stem(frames, &starts, played));
-    let stem = placed_stem(frames, &starts, kept);
-    for (frame, out) in samples.chunks_exact_mut(4).zip(stem.chunks_exact(2)) {
-        for (channel, value) in APP_CHANNELS.zip(out) {
-            frame[channel] = (value * gain).round().clamp(-32768.0, 32767.0) as i16;
+    let gain = fitted_gain(&samples, &placed_stem(frames, &starts, &played));
+    let placed: Vec<Vec<f32>> = stems.iter().map(|s| placed_stem(frames, &starts, &s.render)).collect();
+    let out_channels = 2 + 2 * stems.len();
+    let mut out = Vec::with_capacity(frames * out_channels);
+    for (f, frame) in samples.chunks_exact(4).enumerate() {
+        out.extend_from_slice(&frame[GUITAR_CHANNELS]);
+        for stem in &placed {
+            for value in &stem[f * 2..f * 2 + 2] {
+                out.push((value * gain).round().clamp(-32768.0, 32767.0) as i16);
+            }
         }
     }
-    write_take(path, rate, 4, &samples)?;
+    write_take(path, rate, out_channels as u16, &out)?;
     Ok(Some(Replaced { pass_starts: starts, gain }))
 }
 
@@ -380,8 +408,8 @@ mod tests {
         Render { first: first.to_vec(), looped: looped.map(<[i16]>::to_vec) }
     }
 
-    fn sum(a: &[i16], b: &[i16]) -> Vec<i16> {
-        a.iter().zip(b).map(|(x, y)| x.saturating_add(*y)).collect()
+    fn one(render: Render) -> Vec<Stem> {
+        vec![Stem { render, played: 1.0 }]
     }
 
     #[test]
@@ -391,7 +419,7 @@ mod tests {
         let mut stem = vec![0.0; (start + render.len() / 2 + RATE as usize) * 2];
         put(&mut stem, start, &render, 0.7);
         let path = take("single.wav", &stem, 0);
-        let replaced = replace(&path, &render_of(&render, None), None).unwrap().expect("found");
+        let replaced = replace(&path, &one(render_of(&render, None))).unwrap().expect("found");
         assert_eq!(replaced.pass_starts, vec![start]);
         assert!((replaced.gain - 0.7).abs() < 0.05, "{}", replaced.gain);
 
@@ -421,43 +449,51 @@ mod tests {
         put(&mut stem, starts[1], &looped, 0.5);
         put(&mut stem, starts[2], &looped, 0.5);
         let path = take("loop.wav", &stem, 0);
-        let replaced = replace(&path, &render_of(&first, Some(&looped)), None).unwrap().expect("found");
+        let replaced = replace(&path, &one(render_of(&first, Some(&looped)))).unwrap().expect("found");
         assert_eq!(replaced.pass_starts, starts.to_vec());
     }
 
     #[test]
-    fn puts_the_rest_where_the_played_render_is_found() {
-        // The take played the full song: a guitar that dominates (alone for the first 3 s), then
-        // the rest. Only the rest is kept, found and levelled with the full render.
-        let rest_first = [vec![0; RATE as usize * 3 * 2], backing(4.0, 6)].concat();
-        let guitar_first: Vec<i16> = backing(7.0, 7).iter().map(|v| (f32::from(*v) * 2.5) as i16).collect();
-        let full_first = sum(&rest_first, &guitar_first);
-        let rest_loop = backing(3.0, 8);
-        let full_loop = sum(&rest_loop, &backing(3.0, 9));
+    fn puts_each_stem_on_its_own_channels_where_what_played_is_found() {
+        // The take played the song (alone after 3 s) and its guitar (dominating, alone for the
+        // first 3 s). Each stem gets a stereo pair, levelled as heard.
+        let song_first = [vec![0; RATE as usize * 3 * 2], backing(4.0, 6)].concat();
+        let part_first: Vec<i16> = backing(7.0, 7).iter().map(|v| (f32::from(*v) * 2.5) as i16).collect();
+        let song_loop = backing(3.0, 8);
+        let part_loop = backing(3.0, 9);
         let starts = [30_000, 30_000 + 336_000 + 600];
         let mut stem = vec![0.0; (starts[1] + 144_000 + RATE as usize) * 2];
-        put(&mut stem, starts[0], &full_first, 0.6);
-        put(&mut stem, starts[1], &full_loop, 0.6);
-        let path = take("rest.wav", &stem, 0);
-
-        let kept = render_of(&rest_first, Some(&rest_loop));
-        let played = render_of(&full_first, Some(&full_loop));
-        // Without the full render, the guitar-only start is not found.
+        for (pass, at) in [(&song_first, starts[0]), (&part_first, starts[0]), (&song_loop, starts[1]), (&part_loop, starts[1])] {
+            put(&mut stem, at, pass, 0.6);
+        }
+        let path = take("stems.wav", &stem, 0);
+        let stems = |part_played: f32| {
+            vec![
+                Stem { render: render_of(&song_first, Some(&song_loop)), played: 1.0 },
+                Stem { render: render_of(&part_first, Some(&part_loop)), played: part_played },
+            ]
+        };
+        // Placed by the song alone (as if the guitar had not played), the guitar-only start is
+        // not found.
         let before = std::fs::read(&path).unwrap();
-        assert_eq!(replace(&path, &kept, None).unwrap(), None);
+        assert_eq!(replace(&path, &stems(0.0)).unwrap(), None);
         assert_eq!(std::fs::read(&path).unwrap(), before);
 
-        let replaced = replace(&path, &kept, Some(&played)).unwrap().expect("found");
+        let replaced = replace(&path, &stems(1.0)).unwrap().expect("found");
         assert_eq!(replaced.pass_starts, starts.to_vec());
         assert!((replaced.gain - 0.6).abs() < 0.05, "{}", replaced.gain);
-        let (_, _, samples) = read_take(&path).unwrap();
-        let app = |frame: usize| samples[frame * 4 + 2];
-        // The guitar's 3 s alone are silent now; the rest is in at the level heard.
-        assert!((starts[0]..starts[0] + RATE as usize * 3).all(|f| app(f) == 0));
-        let worst = (0..rest_loop.len() / 2)
-            .map(|i| (f32::from(app(starts[1] + i)) - f32::from(rest_loop[i * 2]) * replaced.gain).abs())
-            .fold(0.0, f32::max);
-        assert!(worst < 300.0, "{worst}");
+        let (_, channels, samples) = read_take(&path).unwrap();
+        assert_eq!(channels, 6);
+        let at = |frame: usize, channel: usize| samples[frame * 6 + channel];
+        // The song's pair is silent while only the guitar played; each pair holds its stem.
+        assert!((starts[0]..starts[0] + RATE as usize * 3).all(|f| at(f, 2) == 0));
+        for (channel, pass) in [(2, &song_loop), (4, &part_loop)] {
+            let worst = (0..pass.len() / 2)
+                .map(|i| (f32::from(at(starts[1] + i, channel)) - f32::from(pass[i * 2]) * replaced.gain).abs())
+                .fold(0.0, f32::max);
+            assert!(worst < 300.0, "channel {channel}: {worst}");
+        }
+        assert!((0..samples.len() / 6).all(|f| at(f, 0) == 328));
     }
 
     #[test]
@@ -468,7 +504,7 @@ mod tests {
         put(&mut stem, 0, &other, 1.0);
         let path = take("other.wav", &stem, 0);
         let before = std::fs::read(&path).unwrap();
-        assert_eq!(replace(&path, &render_of(&render, None), None).unwrap(), None);
+        assert_eq!(replace(&path, &one(render_of(&render, None))).unwrap(), None);
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 

@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use super::mix::{self, Mix};
+use super::mix::{self, Mix, MixGains};
 use super::wav;
 
 const AUDIO_EXTENSION: &str = "m4a";
@@ -46,6 +46,9 @@ struct MetaFile {
     /// Missing in files from before mixes existed: those are the guitar alone.
     #[serde(default)]
     mix: Mix,
+    /// The gain of each stem it was mixed with; missing in files from before the stems.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gains: Option<MixGains>,
     #[serde(flatten)]
     take: TakeInfo,
 }
@@ -59,6 +62,8 @@ pub struct KeptRecording {
     pub kept_at_ms: u64,
     pub duration_secs: f64,
     pub mix: Mix,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gains: Option<MixGains>,
     #[serde(flatten)]
     pub take: TakeInfo,
 }
@@ -131,7 +136,7 @@ pub fn checked_temp_wav(temp_dir: &Path, wav: &Path) -> Result<PathBuf, String> 
     Ok(file)
 }
 
-/// Converts `mix` of the temporary WAV to AAC in `library_dir`, writes its JSON and deletes the
+/// Converts the mix with `gains` of the temporary WAV to AAC in `library_dir`, writes its JSON and deletes the
 /// WAV.
 pub fn keep(
     temp_dir: &Path,
@@ -139,7 +144,7 @@ pub fn keep(
     library_dir: &Path,
     name: &str,
     take: TakeInfo,
-    mix: Mix,
+    gains: MixGains,
 ) -> Result<KeptRecording, String> {
     let wav_path = checked_temp_wav(temp_dir, wav_path)?;
     let duration_secs = wav::duration_secs(&wav_path)
@@ -154,7 +159,7 @@ pub fn keep(
     // recording.
     let mixed = library_dir.join(format!(".{stem}.partial.wav"));
     let partial = library_dir.join(format!(".{stem}.partial.{AUDIO_EXTENSION}"));
-    let converted = write_mix_file(&wav_path, mix, &mixed)
+    let converted = write_mix_file(&wav_path, &gains, &mixed)
         .and_then(|()| encode_aac(&mixed, &partial))
         .and_then(|()| {
             std::fs::rename(&partial, &audio)
@@ -166,8 +171,15 @@ pub fn keep(
         return Err(err);
     }
 
-    let meta =
-        MetaFile { version: META_VERSION, kept_at_ms: now_ms(), duration_secs, mix, take };
+    let mix = gains.kind();
+    let meta = MetaFile {
+        version: META_VERSION,
+        kept_at_ms: now_ms(),
+        duration_secs,
+        mix,
+        gains: Some(gains),
+        take,
+    };
     let json = serde_json::to_vec_pretty(&meta).map_err(|err| err.to_string())?;
     if let Err(err) = std::fs::write(library_dir.join(format!("{stem}.{META_EXTENSION}")), json) {
         let _ = std::fs::remove_file(&audio);
@@ -182,14 +194,15 @@ pub fn keep(
         kept_at_ms: meta.kept_at_ms,
         duration_secs,
         mix,
+        gains: meta.gains,
         take: meta.take,
     })
 }
 
-fn write_mix_file(wav: &Path, mix: Mix, out: &Path) -> Result<(), String> {
+fn write_mix_file(wav: &Path, gains: &MixGains, out: &Path) -> Result<(), String> {
     let written = std::fs::File::create(out).and_then(|file| {
         let mut writer = std::io::BufWriter::with_capacity(256 * 1024, file);
-        mix::write_mix(wav, mix, &mut writer)?;
+        mix::write_mix(wav, gains, &mut writer)?;
         std::io::Write::flush(&mut writer)
     });
     written.map_err(|err| format!("Could not mix the recording: {err}"))
@@ -243,6 +256,7 @@ pub fn list(library_dir: &Path) -> Vec<KeptRecording> {
                 kept_at_ms: meta.kept_at_ms,
                 duration_secs: meta.duration_secs,
                 mix: meta.mix,
+                gains: meta.gains,
                 take: meta.take,
             })
         })
@@ -354,7 +368,7 @@ mod tests {
         let wav_path = write_take("session-take-1.wav");
 
         let kept =
-            keep(&temp, &wav_path, &library, "Enter Sandman – 2 Dec", take(), Mix::Guitar).unwrap();
+            keep(&temp, &wav_path, &library, "Enter Sandman – 2 Dec", take(), MixGains::guitar_only()).unwrap();
         assert_eq!(kept.id, "Enter Sandman – 2 Dec");
         assert_eq!(kept.file_name, "Enter Sandman – 2 Dec.m4a");
         assert_eq!(kept.duration_secs, 1.0);
@@ -365,7 +379,7 @@ mod tests {
         // Same name again: a second file, not an overwrite.
         let second_wav = write_take("session-take-2.wav");
         let second =
-            keep(&temp, &second_wav, &library, "Enter Sandman – 2 Dec", take(), Mix::Full).unwrap();
+            keep(&temp, &second_wav, &library, "Enter Sandman – 2 Dec", take(), MixGains::full()).unwrap();
         assert_eq!(second.id, "Enter Sandman – 2 Dec 2");
         assert!(
             std::fs::read_dir(&library).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains("partial")),

@@ -29,13 +29,18 @@ export interface BackingPasses {
   looped: Int16Array | null;
 }
 
-/** The backing a take keeps. */
-export interface RenderedBacking extends BackingPasses {
-  /**
-   * What the take played, when the backing kept leaves part of it out (the song's guitar): the
-   * recorder finds the passes, and matches the level, with it.
-   */
-  played?: BackingPasses;
+/**
+ * What a take holds besides your guitar, each a stem its mix can set afterwards: `backing`, all
+ * RiffStreak played as recorded; or, rendered again after the take, `song`, the song without its
+ * own part, and `part`, that part (the recording's guitar, or your track in the tab).
+ */
+export type TakeStemKind = 'backing' | 'song' | 'part';
+
+/** A stem of a take's backing, rendered again after the take. */
+export interface RenderedStem extends BackingPasses {
+  kind: Exclude<TakeStemKind, 'backing'>;
+  /** Its gain in what the take played, 0..1 (0: not heard; it is still placed and kept). */
+  played: number;
 }
 
 /** Milliseconds rendered per call (the exporter runs in a worker). */
@@ -139,7 +144,7 @@ export async function renderBacking(
   score: alphaTab.model.Score,
   take: TakeBacking,
   sampleRate: number
-): Promise<RenderedBacking> {
+): Promise<BackingPasses> {
   const soundFontUrl = api.settings.player.soundFont;
   if (!soundFontUrl) {
     throw new Error('No sounds are configured.');
@@ -170,15 +175,14 @@ export async function renderBacking(
 }
 
 /**
- * Body of `recording_replace_backing`, little endian: u32 path length, path (UTF-8), then the
- * backing kept and, when given, what the take played, each as u32 frames of the first pass, u32
- * frames of the loop pass, then their samples. No backing: the path only.
+ * Body of `recording_replace_backing`, little endian: u32 path length, path (UTF-8), then each
+ * stem as f32 its played gain, u32 frames of the first pass, u32 frames of the loop pass, then
+ * their samples. No stems: the path only (the take keeps the guitar only).
  */
-export function backingBody(path: string, backing: RenderedBacking | null): Uint8Array {
+export function backingBody(path: string, stems: readonly RenderedStem[]): Uint8Array {
   const pathBytes = new TextEncoder().encode(path);
-  const renders = backing ? [backing, ...(backing.played ? [backing.played] : [])] : [];
-  const size = renders.reduce(
-    (n, r) => n + 8 + (r.first.length + (r.looped?.length ?? 0)) * 2,
+  const size = stems.reduce(
+    (n, r) => n + 12 + (r.first.length + (r.looped?.length ?? 0)) * 2,
     4 + pathBytes.length
   );
   const body = new Uint8Array(size);
@@ -186,10 +190,11 @@ export function backingBody(path: string, backing: RenderedBacking | null): Uint
   view.setUint32(0, pathBytes.length, true);
   body.set(pathBytes, 4);
   let at = 4 + pathBytes.length;
-  for (const { first, looped } of renders) {
-    view.setUint32(at, first.length / 2, true);
-    view.setUint32(at + 4, (looped?.length ?? 0) / 2, true);
-    at += 8;
+  for (const { played, first, looped } of stems) {
+    view.setFloat32(at, played, true);
+    view.setUint32(at + 4, first.length / 2, true);
+    view.setUint32(at + 8, (looped?.length ?? 0) / 2, true);
+    at += 12;
     for (const samples of [first, looped ?? []]) {
       for (const s of samples) {
         view.setInt16(at, s, true);

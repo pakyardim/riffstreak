@@ -13,7 +13,7 @@ const take: TakeAudio = {
   durationSecs: 30,
   source: { kind: 'logic' },
   silent: false,
-  hasBacking: true,
+  stems: [{ kind: 'backing', heard: 1 }],
   preparingBacking: false,
   saving: false,
   saved: null,
@@ -42,27 +42,28 @@ beforeEach(() => {
 });
 
 describe('takeSource', () => {
-  it('plays the chosen mix of the unkept take', async () => {
-    const source = takeSource(take, 'guitar');
-    expect(source.key).toBe('/cache/recordings/session-a-1.wav#guitar');
+  const guitar = { guitar: 1, stems: [0] };
+  it('plays the unkept take mixed with the chosen gains', async () => {
+    const source = takeSource(take, { guitar: 0.8, stems: [0.35] });
+    expect(source.key).toBe('/cache/recordings/session-a-1.wav#80,35');
     const blob = await source.load();
     expect(blob.type).toBe('audio/wav');
     expect(invokeMock).toHaveBeenCalledWith('recording_take_audio', {
       path: take.path,
-      mix: 'guitar',
+      gains: { guitar: 0.8, stems: [0.35] },
     });
   });
 
   it('plays the kept file once saved, under the same key', async () => {
-    const source = takeSource({ ...take, saved: kept }, 'full');
-    expect(source.key).toBe(takeSource(take, 'full').key);
+    const source = takeSource({ ...take, saved: kept }, guitar);
+    expect(source.key).toBe(takeSource(take, guitar).key);
     const blob = await source.load();
     expect(blob.type).toBe('audio/mp4');
     expect(invokeMock).toHaveBeenCalledWith('recording_audio', { id: kept.id });
   });
 
   it('keys a recording reopened from History by its id', () => {
-    const reopened: TakeAudio = { ...take, path: '', hasBacking: false, saved: kept };
-    expect(takeSource(reopened, 'full').key).toBe(`${kept.id}#full`);
+    const reopened: TakeAudio = { ...take, path: '', stems: [], saved: kept };
+    expect(takeSource(reopened, { guitar: 1, stems: [] }).key).toBe(`${kept.id}#100`);
   });
 });

@@ -522,6 +522,26 @@ export function effectivePartVolume(
 }
 
 /**
+ * How loud a take heard the song without its own part, and that part (0..1), with `backing`: the
+ * gains its stems start at in the take's mix.
+ */
+export function playedStemGains(
+  backing: BackingMode,
+  partVolume: number
+): { song: number; part: number } {
+  switch (backing) {
+    case 'full':
+      return { song: 1, part: partVolume };
+    case 'mute-mine':
+      return { song: 1, part: 0 };
+    case 'mine-only':
+      return { song: 0, part: 1 };
+    default:
+      return { song: 0, part: 0 };
+  }
+}
+
+/**
  * What plays the song: the song's recording when the user picked it and the song has one, and the
  * take hears something of it; the tab's synth otherwise (free mode and "Metronome Only" need its
  * metronome, which the recording player does not have).

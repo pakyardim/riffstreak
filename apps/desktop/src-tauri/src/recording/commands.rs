@@ -14,7 +14,7 @@ use tauri::{AppHandle, Manager};
 
 use super::backing;
 use super::library::{self, KeptRecording, TakeInfo};
-use super::mix::{self, Mix};
+use super::mix::{self, MixGains};
 use super::permission::{self, Permission};
 use super::{CaptureTarget, InputChoice, Recorder, RETENTION};
 
@@ -324,19 +324,19 @@ pub async fn recording_stop(app: AppHandle) -> Result<Option<RecordingSummary>, 
     .await
 }
 
-/// Keeps `mix` of the finished take recorded at `path` (from `recording_stop`): converts it to
-/// AAC in the library under `name` with the take's details.
+/// Keeps the mix with `gains` of the finished take recorded at `path` (from `recording_stop`):
+/// converts it to AAC in the library under `name` with the take's details.
 #[tauri::command]
 pub async fn recording_keep(
     app: AppHandle,
     path: PathBuf,
     name: String,
     take: TakeInfo,
-    mix: Mix,
+    gains: MixGains,
 ) -> Result<KeptRecording, String> {
     blocking(move || {
         ensure_not_recording(&app, &path)?;
-        library::keep(&recordings_dir(&app)?, &path, &library_dir(&app)?, &name, take, mix)
+        library::keep(&recordings_dir(&app)?, &path, &library_dir(&app)?, &name, take, gains)
     })
     .await
 }
@@ -357,19 +357,19 @@ fn ensure_not_recording(app: &AppHandle, path: &Path) -> Result<(), String> {
     }
 }
 
-/// `mix` of an unkept take as a stereo WAV, raw bytes for a Blob URL: listening before
+/// The mix with `gains` of an unkept take as a stereo WAV, raw bytes for a Blob URL: listening before
 /// "Save Audio".
 #[tauri::command]
 pub async fn recording_take_audio(
     app: AppHandle,
     path: PathBuf,
-    mix: Mix,
+    gains: MixGains,
 ) -> Result<Response, String> {
     blocking(move || {
         ensure_not_recording(&app, &path)?;
         let wav = library::checked_temp_wav(&recordings_dir(&app)?, &path)?;
         let bytes =
-            mix::mix_bytes(&wav, mix).map_err(|err| format!("Could not read the take: {err}"))?;
+            mix::mix_bytes(&wav, &gains).map_err(|err| format!("Could not read the take: {err}"))?;
         Ok(Response::new(bytes))
     })
     .await
@@ -379,18 +379,20 @@ pub async fn recording_take_audio(
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackingReplaced {
-    /// The take still has a backing stem ('full' mix).
+    /// The take still has more than the guitar.
     has_backing: bool,
+    /// Stems the take holds besides the guitar: those sent, in order, or none.
+    stems: usize,
 }
 
-/// Puts the backing rendered without the metronome in place of a finished take's recorded app
-/// stem (backing, metronome and count-in), or drops the stem when nothing was rendered.
+/// Puts the backing rendered again without the metronome, in stems, in place of a finished take's
+/// recorded app stem (backing, metronome and count-in), or drops the stem when nothing was
+/// rendered or it could not be placed.
 ///
-/// Raw body, little endian: u32 path length, the take's path (UTF-8), then one or two renders,
-/// each u32 frames of the first pass, u32 frames of the loop pass (0 for a take that does not
-/// loop), then their 16-bit stereo samples at the take's rate. The first render is put in the
-/// take; the second, when given, is what the take played (when the first leaves the song's guitar
-/// out) and places it. No render: the take keeps the guitar only.
+/// Raw body, little endian: u32 path length, the take's path (UTF-8), then each stem (at most
+/// `mix::MAX_STEMS`): f32 its gain in what the take played (0: not heard), u32 frames of the
+/// first pass, u32 frames of the loop pass (0 for a take that does not loop), then its 16-bit
+/// stereo samples at the take's rate. No stem: the take keeps the guitar only.
 #[tauri::command]
 pub async fn recording_replace_backing(
     app: AppHandle,
@@ -399,41 +401,43 @@ pub async fn recording_replace_backing(
     let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
         return Err("Expected the rendered backing as raw bytes.".into());
     };
-    let (path, renders) = parse_backing_body(body)?;
+    let (path, stems) = parse_backing_body(body)?;
     blocking(move || {
         ensure_not_recording(&app, &path)?;
         let wav = library::checked_temp_wav(&recordings_dir(&app)?, &path)?;
         let fail = |err: std::io::Error| format!("Could not update the take: {err}");
-        let Some(kept) = renders.first().filter(|r| !r.first.is_empty()) else {
+        let dropped = || BackingReplaced { has_backing: false, stems: 0 };
+        if stems.is_empty() {
             backing::remove(&wav).map_err(fail)?;
-            return Ok(BackingReplaced { has_backing: false });
-        };
-        match backing::replace(&wav, kept, renders.get(1)).map_err(fail)? {
+            return Ok(dropped());
+        }
+        match backing::replace(&wav, &stems).map_err(fail)? {
             Some(replaced) => {
                 log::info!(
-                    "Backing re-rendered without the metronome: {} pass(es), gain {:.2}",
+                    "Backing re-rendered without the metronome: {} stem(s), {} pass(es), gain {:.2}",
+                    stems.len(),
                     replaced.pass_starts.len(),
                     replaced.gain
                 );
-                Ok(BackingReplaced { has_backing: true })
+                Ok(BackingReplaced { has_backing: true, stems: stems.len() })
             }
             None => {
                 // Better no backing than one with the metronome the player did not want kept.
                 log::warn!("The rendered backing was not found in the take; keeping the guitar only");
                 backing::remove(&wav).map_err(fail)?;
-                Ok(BackingReplaced { has_backing: false })
+                Ok(dropped())
             }
         }
     })
     .await
 }
 
-fn parse_backing_body(body: &[u8]) -> Result<(PathBuf, Vec<backing::Render>), String> {
+fn parse_backing_body(body: &[u8]) -> Result<(PathBuf, Vec<backing::Stem>), String> {
     let invalid = || "The rendered backing is malformed.".to_string();
-    let u32_at = |at: usize| -> Result<usize, String> {
-        let bytes = body.get(at..at + 4).ok_or_else(invalid)?;
-        Ok(u32::from_le_bytes(bytes.try_into().unwrap()) as usize)
+    let word_at = |at: usize| -> Result<[u8; 4], String> {
+        Ok(body.get(at..at + 4).ok_or_else(invalid)?.try_into().unwrap())
     };
+    let u32_at = |at: usize| -> Result<usize, String> { Ok(u32::from_le_bytes(word_at(at)?) as usize) };
     let samples_at = |at: usize, frames: usize| -> Result<Vec<i16>, String> {
         let bytes = body.get(at..at + frames * 4).ok_or_else(invalid)?;
         Ok(bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect())
@@ -442,20 +446,23 @@ fn parse_backing_body(body: &[u8]) -> Result<(PathBuf, Vec<backing::Render>), St
     let path = body.get(4..4 + path_len).ok_or_else(invalid)?;
     let path = PathBuf::from(std::str::from_utf8(path).map_err(|_| invalid())?);
     let mut at = 4 + path_len;
-    let mut renders = Vec::new();
+    let mut stems = Vec::new();
     while at < body.len() {
-        if renders.len() == 2 {
+        if stems.len() == mix::MAX_STEMS {
             return Err(invalid());
         }
-        let (first_frames, loop_frames) = (u32_at(at)?, u32_at(at + 4)?);
-        at += 8;
+        let played = f32::from_le_bytes(word_at(at)?);
+        let (first_frames, loop_frames) = (u32_at(at + 4)?, u32_at(at + 8)?);
+        at += 12;
         let first = samples_at(at, first_frames)?;
         at += first_frames * 4;
         let looped = samples_at(at, loop_frames)?;
         at += loop_frames * 4;
-        renders.push(backing::Render { first, looped: Some(looped).filter(|l| !l.is_empty()) });
+        let played = if played.is_finite() { played.max(0.0) } else { 0.0 };
+        let render = backing::Render { first, looped: Some(looped).filter(|l| !l.is_empty()) };
+        stems.push(backing::Stem { render, played });
     }
-    Ok((path, renders))
+    Ok((path, stems))
 }
 
 #[tauri::command]
@@ -505,22 +512,29 @@ mod tests {
         let path = "/cache/recordings/session-a-1.wav";
         let mut body = (path.len() as u32).to_le_bytes().to_vec();
         body.extend_from_slice(path.as_bytes());
-        let mut render = |first: &[i16], looped: &[i16]| {
+        let mut stem = |played: f32, first: &[i16], looped: &[i16]| {
+            body.extend_from_slice(&played.to_le_bytes());
             body.extend_from_slice(&(first.len() as u32 / 2).to_le_bytes());
             body.extend_from_slice(&(looped.len() as u32 / 2).to_le_bytes());
             for sample in first.iter().chain(looped) {
                 body.extend_from_slice(&sample.to_le_bytes());
             }
         };
-        render(&[1, -2, 3, -4], &[]);
-        render(&[5, 6], &[7, 8]);
-        let (parsed, renders) = parse_backing_body(&body).unwrap();
+        stem(1.0, &[1, -2, 3, -4], &[]);
+        stem(0.25, &[5, 6], &[7, 8]);
+        let (parsed, stems) = parse_backing_body(&body).unwrap();
         assert_eq!(parsed, PathBuf::from(path));
         assert_eq!(
-            renders,
+            stems,
             vec![
-                backing::Render { first: vec![1, -2, 3, -4], looped: None },
-                backing::Render { first: vec![5, 6], looped: Some(vec![7, 8]) },
+                backing::Stem {
+                    render: backing::Render { first: vec![1, -2, 3, -4], looped: None },
+                    played: 1.0
+                },
+                backing::Stem {
+                    render: backing::Render { first: vec![5, 6], looped: Some(vec![7, 8]) },
+                    played: 0.25
+                },
             ]
         );
         let path_only = 4 + path.len();

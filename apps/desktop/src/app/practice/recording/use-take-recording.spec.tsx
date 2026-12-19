@@ -94,10 +94,16 @@ function workingRecorder(patch: Partial<RecordingSummary> = {}): void {
       return Promise.resolve(id ? summary(id, patch) : null);
     }
     if (command === 'recording_replace_backing') {
-      // Raw body: an empty one (no samples) drops the backing.
+      // Raw body: the path, then each stem (none drops the backing).
       const body = args as Uint8Array;
-      const pathLength = new DataView(body.buffer).getUint32(0, true);
-      return Promise.resolve({ hasBacking: body.length > 8 + pathLength });
+      const view = new DataView(body.buffer);
+      let at = 4 + view.getUint32(0, true);
+      let stems = 0;
+      while (at < body.length) {
+        at += 12 + (view.getUint32(at + 4, true) + view.getUint32(at + 8, true)) * 4;
+        stems++;
+      }
+      return Promise.resolve({ hasBacking: stems > 0, stems });
     }
     if (command === 'recording_keep') {
       return Promise.resolve({ id: 'Kept', fileName: 'Kept.m4a', keptAtMs: 1, durationSecs: 42 });
@@ -180,34 +186,37 @@ describe('useTakeRecording', () => {
     expect(result.lastTake?.source).toEqual(source);
   });
 
-  it('keeps the finished take under the given name, in the chosen mix', async () => {
+  it('keeps the finished take under the given name, mixed with the chosen gains', async () => {
     workingRecorder();
     await render('idle');
     await render('preparing');
     await settle();
     await render('finishing');
     await settle();
-    expect(result.lastTake?.hasBacking).toBe(true);
+    expect(result.lastTake?.stems).toEqual([{ kind: 'backing', heard: 1 }]);
     const path = result.lastTake?.path;
-    act(() => result.keep('Song – 2026-12-02 19.00', TAKE, 'full'));
+    act(() => result.keep('Song – 2026-12-02 19.00', TAKE, { guitar: 1, stems: [0.5] }));
     expect(result.lastTake?.saving).toBe(true);
     await settle();
     expect(invokeMock).toHaveBeenLastCalledWith('recording_keep', {
       path,
       name: 'Song – 2026-12-02 19.00',
       take: TAKE,
-      mix: 'full',
+      gains: { guitar: 1, stems: [0.5] },
     });
     expect(result.lastTake).toMatchObject({ saving: false, saved: { id: 'Kept' } });
   });
 
-  it('replaces the recorded backing with one rendered without the metronome', async () => {
+  it('replaces the recorded backing with stems rendered without the metronome', async () => {
     let finishRender: (() => void) | null = null;
     renderer = vi.fn<BackingRenderer>(
       (sampleRate) =>
         new Promise((resolve) => {
           finishRender = () =>
-            resolve({ first: new Int16Array([sampleRate % 7, 1]), looped: null });
+            resolve([
+              { kind: 'song', played: 1, first: new Int16Array([sampleRate % 7, 1]), looped: null },
+              { kind: 'part', played: 0.6, first: new Int16Array([2, 3]), looped: null },
+            ]);
         })
     );
     workingRecorder();
@@ -217,9 +226,12 @@ describe('useTakeRecording', () => {
     await render('finishing');
     await settle();
     expect(renderer).toHaveBeenCalledWith(48_000);
-    expect(result.lastTake).toMatchObject({ hasBacking: true, preparingBacking: true });
+    expect(result.lastTake).toMatchObject({
+      stems: [{ kind: 'backing', heard: 1 }],
+      preparingBacking: true,
+    });
     // Nothing can be kept until the backing is final.
-    act(() => result.keep('x', TAKE, 'full'));
+    act(() => result.keep('x', TAKE, { guitar: 1, stems: [1] }));
     expect(commands()).not.toContain('recording_keep');
 
     await act(async () => {
@@ -228,12 +240,19 @@ describe('useTakeRecording', () => {
     });
     await settle();
     expect(commands()).toContain('recording_replace_backing');
-    expect(result.lastTake).toMatchObject({ hasBacking: true, preparingBacking: false });
+    // The take's mix starts as it was heard.
+    expect(result.lastTake).toMatchObject({
+      stems: [
+        { kind: 'song', heard: 1 },
+        { kind: 'part', heard: 0.6 },
+      ],
+      preparingBacking: false,
+    });
   });
 
   it('drops the backing when the take played only the metronome or the render fails', async () => {
     for (const make of [
-      (): BackingRenderer => () => Promise.resolve(null),
+      (): BackingRenderer => () => Promise.resolve([]),
       (): BackingRenderer => () => Promise.reject(new Error('no sounds')),
     ]) {
       invokeMock.mockReset();
@@ -246,7 +265,7 @@ describe('useTakeRecording', () => {
       await settle();
       await settle();
       expect(commands()).toContain('recording_replace_backing');
-      expect(result.lastTake).toMatchObject({ hasBacking: false, preparingBacking: false });
+      expect(result.lastTake).toMatchObject({ stems: [], preparingBacking: false });
     }
   });
 
@@ -257,11 +276,11 @@ describe('useTakeRecording', () => {
     await settle();
     await render('finishing');
     await settle();
-    act(() => result.keep('Song', TAKE, 'full'));
+    act(() => result.keep('Song', TAKE, { guitar: 1, stems: [1] }));
     await settle();
     expect(invokeMock).toHaveBeenLastCalledWith(
       'recording_keep',
-      expect.objectContaining({ mix: 'guitar' })
+      expect.objectContaining({ gains: { guitar: 1, stems: [] } })
     );
   });
 
@@ -272,7 +291,7 @@ describe('useTakeRecording', () => {
     await settle();
     await render('idle');
     await settle();
-    act(() => result.keep('x', TAKE, 'full'));
+    act(() => result.keep('x', TAKE, { guitar: 1, stems: [1] }));
     expect(commands()).not.toContain('recording_keep');
   });
 

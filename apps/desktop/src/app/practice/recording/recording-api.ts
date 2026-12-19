@@ -11,11 +11,19 @@ import type { SessionReport } from '@riffstreak/practice-engine';
 
 export type RecordingPermission = 'authorized' | 'denied' | 'unknown' | 'unsupported';
 
-/**
- * Which stems a take's audio holds: the guitar alone, or the guitar with what RiffStreak played
- * (backing track, metronome, count-in) as the player heard them.
- */
+/** What a kept recording holds: the guitar alone, or more of the take with it. */
 export type RecordingMix = 'guitar' | 'full';
+
+/**
+ * Gain of each stem in a take's stereo mix (0..1): your guitar, then the take's other stems in
+ * order (see TakeStemKind). The sum is turned down as a whole if it would clip.
+ */
+export interface RecordingGains {
+  guitar: number;
+  stems: number[];
+}
+
+export const GUITAR_ONLY: RecordingGains = { guitar: 1, stems: [] };
 
 export interface RecordingSupport {
   /** macOS 14.2 or later. */
@@ -85,6 +93,8 @@ export interface KeptRecording extends TakeInfo {
   keptAtMs: number;
   durationSecs: number;
   mix: RecordingMix;
+  /** The gains it was mixed with (missing for recordings kept before stems). */
+  gains?: RecordingGains;
 }
 
 /** What `recordingInputOf` reads from the shared audio input. */
@@ -128,20 +138,24 @@ export const recordingApi = {
     invoke<RecordingStarted>('recording_start', { sessionId, input }),
   /** Finishes the running recording; null when nothing was recording. */
   stop: (): Promise<RecordingSummary | null> => invoke<RecordingSummary | null>('recording_stop'),
-  keep: (path: string, name: string, take: TakeInfo, mix: RecordingMix): Promise<KeptRecording> =>
-    invoke<KeptRecording>('recording_keep', { path, name, take, mix }),
+  keep: (
+    path: string,
+    name: string,
+    take: TakeInfo,
+    gains: RecordingGains
+  ): Promise<KeptRecording> => invoke<KeptRecording>('recording_keep', { path, name, take, gains }),
   list: (): Promise<KeptRecording[]> => invoke<KeptRecording[]>('recording_list'),
   /** AAC in MPEG-4 (`audio/mp4`). */
   audio: (id: string): Promise<ArrayBuffer> => invoke<ArrayBuffer>('recording_audio', { id }),
-  /** `mix` of an unkept take as a stereo WAV (`audio/wav`), to listen before keeping it. */
-  takeAudio: (path: string, mix: RecordingMix): Promise<ArrayBuffer> =>
-    invoke<ArrayBuffer>('recording_take_audio', { path, mix }),
+  /** The mix with `gains` of an unkept take as a stereo WAV (`audio/wav`), to listen to it. */
+  takeAudio: (path: string, gains: RecordingGains): Promise<ArrayBuffer> =>
+    invoke<ArrayBuffer>('recording_take_audio', { path, gains }),
   /**
    * Puts the backing rendered without the metronome in place of the take's recorded app audio
    * (`backingBody`); with no samples the take keeps the guitar only.
    */
-  replaceBacking: (body: Uint8Array): Promise<{ hasBacking: boolean }> =>
-    invoke<{ hasBacking: boolean }>('recording_replace_backing', body),
+  replaceBacking: (body: Uint8Array): Promise<{ hasBacking: boolean; stems: number }> =>
+    invoke<{ hasBacking: boolean; stems: number }>('recording_replace_backing', body),
   reveal: (id: string): Promise<void> => invoke<void>('recording_reveal', { id }),
   remove: (id: string): Promise<void> => invoke<void>('recording_delete', { id }),
 };

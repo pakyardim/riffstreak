@@ -1,21 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { backingBody, type RenderedBacking } from './backing-render';
+import { backingBody, type RenderedStem, type TakeStemKind } from './backing-render';
 import {
+  GUITAR_ONLY,
   type KeptRecording,
   recordingApi,
   recordingError,
+  type RecordingGains,
   type RecordingInput,
-  type RecordingMix,
   type RecordingSource,
   type TakeInfo,
 } from './recording-api';
 import type { PracticeSessionStatus } from '../use-practice-session';
 
 /**
- * Renders the backing of the take that is starting, without the metronome, at the recording's
- * sample rate; resolves to null when the take played nothing of the song (the metronome only).
+ * Renders the backing of the take that is starting again, without the metronome, in stems at the
+ * recording's sample rate; resolves to none when the take played nothing of the song (the
+ * metronome only).
  */
-export type BackingRenderer = (sampleRate: number) => Promise<RenderedBacking | null>;
+export type BackingRenderer = (sampleRate: number) => Promise<RenderedStem[]>;
+
+/** A stem of a take besides your guitar, and its gain in what the take played (0..1). */
+export interface TakeStem {
+  kind: TakeStemKind;
+  heard: number;
+}
 
 /** What the REC indicator shows while a take runs. */
 export type LiveRecording =
@@ -33,8 +41,8 @@ export interface TakeAudio {
   /** Where the guitar came from; null for a kept recording (not stored with it). */
   source: RecordingSource | null;
   silent: boolean;
-  /** A 'full' mix (with RiffStreak's backing track) can be played and kept. */
-  hasBacking: boolean;
+  /** What the take holds besides your guitar, in the order its mix gains list them. */
+  stems: TakeStem[];
   /** The backing is being rendered again without the metronome; it cannot be kept yet. */
   preparingBacking: boolean;
   saving: boolean;
@@ -49,7 +57,7 @@ export function keptTakeAudio(recording: KeptRecording): TakeAudio {
     durationSecs: recording.durationSecs,
     source: null,
     silent: false,
-    hasBacking: false,
+    stems: [],
     preparingBacking: false,
     saving: false,
     saved: recording,
@@ -61,8 +69,8 @@ export interface UseTakeRecordingResult {
   live: LiveRecording;
   /** Audio of the last finished take, until the next take starts. */
   lastTake: TakeAudio | null;
-  /** Keeps `mix` of `lastTake` in the recordings library under `name`. */
-  keep(name: string, take: TakeInfo, mix: RecordingMix): void;
+  /** Keeps the mix with `gains` of `lastTake` in the recordings library under `name`. */
+  keep(name: string, take: TakeInfo, gains: RecordingGains): void;
   /** Shows the kept recording in Finder. */
   reveal(): void;
 }
@@ -92,24 +100,31 @@ export function takeTransition(
 }
 
 /**
- * Replaces the take's recorded backing (with the metronome) by `renderer`'s. Resolves to whether
- * the take still has a backing; on any failure the backing is dropped rather than kept with
- * the metronome.
+ * Replaces the take's recorded backing (with the metronome) by `renderer`'s stems. Resolves to the
+ * stems the take holds then; on any failure the backing is dropped rather than kept with the
+ * metronome.
  */
 async function replaceBacking(
   path: string,
   sampleRate: number,
   renderer: BackingRenderer
-): Promise<boolean> {
+): Promise<TakeStem[]> {
   try {
     const rendered = await renderer(sampleRate);
     const result = await recordingApi.replaceBacking(backingBody(path, rendered));
-    return result.hasBacking;
+    return result.stems === rendered.length
+      ? rendered.map((s) => ({ kind: s.kind, heard: s.played }))
+      : [];
   } catch (e) {
     console.warn('[recording] backing without the metronome failed', recordingError(e, ''));
-    await recordingApi.replaceBacking(backingBody(path, null)).catch(() => undefined);
-    return false;
+    await recordingApi.replaceBacking(backingBody(path, [])).catch(() => undefined);
+    return [];
   }
+}
+
+/** The gains a take's mix starts with: as the take was heard. */
+export function heardGains(stems: readonly TakeStem[]): RecordingGains {
+  return { guitar: 1, stems: stems.map((s) => s.heard) };
 }
 
 function newTakeId(): string {
@@ -219,7 +234,7 @@ export function useTakeRecording(
           durationSecs: summary.durationSecs,
           source: summary.source,
           silent: summary.silent,
-          hasBacking: summary.hasBacking,
+          stems: summary.hasBacking ? [{ kind: 'backing', heard: 1 }] : [],
           preparingBacking: preparing,
           saving: false,
           saved: null,
@@ -227,10 +242,10 @@ export function useTakeRecording(
         });
         if (preparing) {
           // Not queued: the next take must not wait for the render.
-          void replaceBacking(summary.path, summary.sampleRate, renderer).then((hasBacking) => {
+          void replaceBacking(summary.path, summary.sampleRate, renderer).then((stems) => {
             if (mounted.current) {
               setLastTake((t) =>
-                t?.path === summary.path ? { ...t, hasBacking, preparingBacking: false } : t
+                t?.path === summary.path ? { ...t, stems, preparingBacking: false } : t
               );
             }
           });
@@ -253,7 +268,7 @@ export function useTakeRecording(
     };
   }, [enqueue]);
 
-  const keep = useCallback((name: string, take: TakeInfo, mix: RecordingMix) => {
+  const keep = useCallback((name: string, take: TakeInfo, gains: RecordingGains) => {
     const current = lastTakeRef.current;
     if (!current || current.saving || current.saved || current.silent || current.preparingBacking) {
       return;
@@ -265,7 +280,7 @@ export function useTakeRecording(
     };
     update({ saving: true, error: null });
     recordingApi
-      .keep(current.path, name, take, current.hasBacking ? mix : 'guitar')
+      .keep(current.path, name, take, current.stems.length > 0 ? gains : GUITAR_ONLY)
       .then((saved) => update({ saving: false, saved }))
       .catch((e: unknown) =>
         update({ saving: false, error: recordingError(e, 'Could not save the audio.') })

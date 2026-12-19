@@ -19,6 +19,7 @@ import {
   resultTone,
   sameSettings,
   sheetNotationFor,
+  playedStemGains,
   stepSpeed,
   tendencyText,
   titleFromFileName,
@@ -222,6 +223,13 @@ describe('tracks and settings', () => {
     expect(sameSettings({ ...s, loopBars: [1, 2] }, { ...s, loopBars: [1, 3] })).toBe(false);
     expect(sameSettings(s, { ...s, backingVolume: 0.5 })).toBe(false);
     expect(sameSettings(s, { ...s, partVolume: 0.5 })).toBe(false);
+  });
+
+  it('starts a take\'s stems at the gains they played at', () => {
+    expect(playedStemGains('full', 0.6)).toEqual({ song: 1, part: 0.6 });
+    expect(playedStemGains('mute-mine', 0.6)).toEqual({ song: 1, part: 0 });
+    expect(playedStemGains('mine-only', 0.6)).toEqual({ song: 0, part: 1 });
+    expect(playedStemGains('none', 0.6)).toEqual({ song: 0, part: 0 });
   });
 
   it('plays the song\'s own part at its volume only under a full backing while practising', () => {

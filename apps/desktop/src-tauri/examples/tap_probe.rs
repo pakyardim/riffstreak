@@ -182,7 +182,8 @@ mod probe {
             println!("original:   {}", original.display());
             let started = std::time::Instant::now();
             let render = app_lib::recording::backing::Render { first: samples, looped: None };
-            let replaced = app_lib::recording::backing::replace(&summary.path, &render, None)
+            let stems = [app_lib::recording::backing::Stem { render, played: 1.0 }];
+            let replaced = app_lib::recording::backing::replace(&summary.path, &stems)
                 .map_err(|e| format!("replace: {e}"))?;
             println!("replaced:   {replaced:?} in {:.2}s", started.elapsed().as_secs_f64());
         }
