@@ -522,20 +522,6 @@ export function effectivePartVolume(
 }
 
 /**
- * What a take keeps of the backing it played: never the song's own part, so its full mix is your
- * part over the rest of the song, however loud the song's part played under yours.
- */
-export function takeBackingMode(played: BackingMode): BackingMode {
-  switch (played) {
-    case 'full':
-    case 'mute-mine':
-      return 'mute-mine';
-    default:
-      return 'none';
-  }
-}
-
-/**
  * What plays the song: the song's recording when the user picked it and the song has one, and the
  * take hears something of it; the tab's synth otherwise (free mode and "Metronome Only" need its
  * metronome, which the recording player does not have).

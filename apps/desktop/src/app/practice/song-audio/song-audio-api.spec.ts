@@ -65,7 +65,7 @@ describe('prepareBody', () => {
 describe('recordingFileFor', () => {
   it('plays the file each backing mode asks for', () => {
     expect(recordingFileFor('full')).toBe('original');
-    expect(recordingFileFor('mute-mine')).toBe('no-guitar');
+    expect(recordingFileFor('mute-mine')).toBe('mix-0');
     expect(recordingFileFor('mine-only')).toBe('guitar');
     expect(recordingFileFor('none')).toBeNull();
   });
@@ -73,8 +73,8 @@ describe('recordingFileFor', () => {
   it('mixes the guitar in at the part volume under a full backing', () => {
     expect(recordingFileFor('full', 1)).toBe('original');
     expect(recordingFileFor('full', 0.35)).toBe('mix-35');
-    expect(recordingFileFor('full', 0.004)).toBe('no-guitar');
-    expect(recordingFileFor('mute-mine', 0.35)).toBe('no-guitar');
+    expect(recordingFileFor('full', 0.004)).toBe('mix-0');
+    expect(recordingFileFor('mute-mine', 0.35)).toBe('mix-0');
     expect(recordingFileFor('mine-only', 0.35)).toBe('guitar');
   });
 });

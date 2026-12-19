@@ -10,8 +10,9 @@ import type { RecordingSyncPoint } from '@riffstreak/practice-engine';
  */
 
 /**
- * The three files of a recording, and `mix-NN`: the song with its guitar at NN percent (1..99),
- * made from the separated files when first asked for.
+ * The three files of a recording, and `mix-NN`: the song with its guitar at NN percent (0..99)
+ * and everything else as loud as in the original, made from the separated files when first asked
+ * for. (no-guitar is quieter than the original: it was turned down so it would not clip.)
  */
 export type SongAudioFile = 'original' | 'no-guitar' | 'guitar' | `mix-${number}`;
 
@@ -186,14 +187,11 @@ function mixPercent(which: SongAudioFile): number | null {
 export function recordingFileFor(backing: BackingMode, partVolume = 1): SongAudioFile | null {
   switch (backing) {
     case 'full': {
-      const percent = Math.round(partVolume * 100);
-      if (percent >= 100) {
-        return 'original';
-      }
-      return percent <= 0 ? 'no-guitar' : `mix-${percent}`;
+      const percent = Math.min(100, Math.max(0, Math.round(partVolume * 100)));
+      return percent === 100 ? 'original' : `mix-${percent}`;
     }
     case 'mute-mine':
-      return 'no-guitar';
+      return 'mix-0';
     case 'mine-only':
       return 'guitar';
     default:

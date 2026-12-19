@@ -11,8 +11,9 @@
 //! The Python envs come from tools/backing/install.sh; the scripts are built into the app.
 //!
 //! `<app data>/song-audio/<song id>/`: original.flac, no-guitar.flac, guitar.flac, recording.json,
-//! and the last few mix-NN.flac: the song with its guitar at NN percent (`song_audio_mix`), so the
-//! guitar can play quietly under the player's.
+//! and guitar-at-NN.flac (the last few, and 0 always): the song with its guitar at NN percent and
+//! everything else as loud as in the original (`song_audio_mix`), so the guitar can play quietly
+//! under the player's.
 
 use std::fs;
 use std::io::{self, Read};
@@ -77,7 +78,7 @@ fn song_dir(app: &AppHandle, song_id: &str) -> Result<PathBuf, String> {
 }
 
 /// The files RiffStreak can play: the three of the recording, and `mix-NN`, the song with its
-/// guitar at NN percent (1..=99, made by `song_audio_mix`).
+/// guitar at NN percent (0..=99, made by `song_audio_mix`).
 fn file_name(which: &str) -> Result<String, String> {
     match which {
         "original" | "no-guitar" | "guitar" => Ok(format!("{which}.flac")),
@@ -92,11 +93,22 @@ fn mix_percent(which: &str) -> Option<u8> {
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    digits.parse().ok().filter(|p| (1..=99).contains(p))
+    digits.parse().ok().filter(|p| *p <= 99)
 }
 
+/// Where `mix-<percent>` is stored (named apart from the first mixes, whose backing was too quiet).
 fn mix_file_name(percent: u8) -> String {
-    format!("mix-{percent}.flac")
+    format!("guitar-at-{percent}.flac")
+}
+
+/// The gain no-guitar.flac was scaled down by so it would not clip (`separation.backingScale`).
+fn backing_scale(dir: &Path) -> f64 {
+    fs::read_to_string(dir.join("recording.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|info| info["separation"]["backingScale"].as_f64())
+        .filter(|s| s.is_finite() && *s >= 0.1 && *s <= 1.0)
+        .unwrap_or(1.0)
 }
 
 #[derive(Serialize)]
@@ -507,17 +519,18 @@ pub async fn song_audio_file(
     Ok(Response::new(bytes))
 }
 
-/// Mixes made at most: a new one deletes the oldest.
+/// Mixes kept besides the one without the guitar (always kept): a new one deletes the oldest.
 const KEPT_MIXES: usize = 3;
 /// One mix at a time: a mix being made is not deleted by another.
 static MIXING: Mutex<()> = Mutex::new(());
 
-/// Makes `mix-<percent>` (see `file_name`) when it is not there yet: no-guitar.flac plus
-/// guitar.flac at `percent`, on the recording's time axis.
+/// Makes `mix-<percent>` (see `file_name`) when it is not there yet: no-guitar.flac back at the
+/// original's level plus guitar.flac at `percent`, on the recording's time axis. A limiter keeps
+/// the peaks under full scale, as the original's master limiter did.
 #[tauri::command]
 pub async fn song_audio_mix(app: AppHandle, song_id: String, percent: u8) -> Result<(), String> {
     let dir = song_dir(&app, &song_id)?;
-    if !(1..=99).contains(&percent) {
+    if percent > 99 {
         return Err(format!("Invalid guitar level: {percent}%"));
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -546,10 +559,7 @@ fn make_mix(dir: &Path, percent: u8) -> Result<(), String> {
         .arg(dir.join("guitar.flac"))
         .args([
             "-filter_complex",
-            &format!(
-                "[1:a]volume={:.2}[g];[0:a][g]amix=inputs=2:duration=longest:normalize=0",
-                f64::from(percent) / 100.0
-            ),
+            &mix_filter(backing_scale(dir), percent),
             "-ar",
             &SAMPLE_RATE.to_string(),
             "-ac",
@@ -575,7 +585,19 @@ fn make_mix(dir: &Path, percent: u8) -> Result<(), String> {
     Ok(())
 }
 
-/// Deletes all but the `keep` newest mixes.
+fn mix_filter(backing_scale: f64, percent: u8) -> String {
+    // latency=1: no delay from the limiter's lookahead; level=0: no make-up gain.
+    format!(
+        "[0:a]volume={:.6}[b];[1:a]volume={:.2}[g];\
+         [b][g]amix=inputs=2:duration=longest:normalize=0,\
+         alimiter=limit=0.97:level=0:latency=1",
+        1.0 / backing_scale,
+        f64::from(percent) / 100.0
+    )
+}
+
+/// Deletes all but the `keep` newest mixes (the one without the guitar stays), and the first
+/// mixes (mix-NN.flac).
 fn prune_mixes(dir: &Path, keep: usize) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -585,7 +607,16 @@ fn prune_mixes(dir: &Path, keep: usize) {
         .filter(|e| {
             let name = e.file_name();
             let name = name.to_string_lossy();
-            name.strip_suffix(".flac").and_then(mix_percent).is_some()
+            let Some(stem) = name.strip_suffix(".flac") else {
+                return false;
+            };
+            if mix_percent(stem).is_some() {
+                let _ = fs::remove_file(e.path());
+                return false;
+            }
+            stem.strip_prefix("guitar-at-")
+                .and_then(|p| mix_percent(&format!("mix-{p}")))
+                .is_some_and(|p| p > 0)
         })
         .map(|e| {
             let modified = e
@@ -697,11 +728,10 @@ mod tests {
     #[test]
     fn names_the_files_and_the_mixes() {
         assert_eq!(file_name("no-guitar").unwrap(), "no-guitar.flac");
-        assert_eq!(file_name("mix-35").unwrap(), "mix-35.flac");
-        assert_eq!(file_name("mix-035").unwrap(), "mix-35.flac");
-        for bad in [
-            "mix-0", "mix-100", "mix-", "mix-+5", "mix-5.5", "mix-../x", "other",
-        ] {
+        assert_eq!(file_name("mix-35").unwrap(), "guitar-at-35.flac");
+        assert_eq!(file_name("mix-035").unwrap(), "guitar-at-35.flac");
+        assert_eq!(file_name("mix-0").unwrap(), "guitar-at-0.flac");
+        for bad in ["mix-100", "mix-", "mix-+5", "mix-5.5", "mix-../x", "other"] {
             assert!(file_name(bad).is_err(), "{bad}");
         }
     }
@@ -740,13 +770,21 @@ mod tests {
                 .max()
                 .unwrap()
         };
+        // no-guitar.flac was scaled down to 0.5: the mixes put it back.
+        fs::write(
+            dir.join("recording.json"),
+            r#"{"separation":{"backingScale":0.5}}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("mix-60.flac"), b"a first mix").unwrap();
         make_mix(&dir, 50).unwrap();
-        // The tones are in phase: the peaks add up.
-        let expected = f64::from(peak("no-guitar.flac")) + 0.5 * f64::from(peak("guitar.flac"));
-        let mixed = f64::from(peak("mix-50.flac"));
-        assert!((mixed - expected).abs() < 20.0, "{mixed} vs {expected}");
+        // The tones are in phase: the peaks add up (under the limiter's ceiling).
+        let expected =
+            2.0 * f64::from(peak("no-guitar.flac")) + 0.5 * f64::from(peak("guitar.flac"));
+        let mixed = f64::from(peak("guitar-at-50.flac"));
+        assert!((mixed - expected).abs() < 40.0, "{mixed} vs {expected}");
 
-        for percent in [10, 20, 30] {
+        for percent in [0, 10, 20, 30] {
             std::thread::sleep(std::time::Duration::from_millis(20));
             make_mix(&dir, percent).unwrap();
         }
@@ -754,10 +792,18 @@ mod tests {
             .unwrap()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with("mix-"))
+            .filter(|n| n.starts_with("mix-") || n.starts_with("guitar-at-"))
             .collect();
         left.sort();
-        assert_eq!(left, ["mix-10.flac", "mix-20.flac", "mix-30.flac"]);
+        assert_eq!(
+            left,
+            [
+                "guitar-at-0.flac",
+                "guitar-at-10.flac",
+                "guitar-at-20.flac",
+                "guitar-at-30.flac"
+            ]
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

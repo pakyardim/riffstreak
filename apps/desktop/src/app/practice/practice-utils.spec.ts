@@ -20,7 +20,6 @@ import {
   sameSettings,
   sheetNotationFor,
   stepSpeed,
-  takeBackingMode,
   tendencyText,
   titleFromFileName,
   toSongPracticeSettings,
@@ -235,13 +234,6 @@ describe('tracks and settings', () => {
     expect(effectivePartVolume(s, { listening: true })).toBe(1);
     expect(effectivePartVolume({ ...s, backing: 'mute-mine' }, { listening: false })).toBe(1);
     expect(effectivePartVolume({ ...s, mode: 'free' }, { listening: false })).toBe(1);
-  });
-
-  it('never keeps the song\'s own part in a take', () => {
-    expect(takeBackingMode('full')).toBe('mute-mine');
-    expect(takeBackingMode('mute-mine')).toBe('mute-mine');
-    expect(takeBackingMode('mine-only')).toBe('none');
-    expect(takeBackingMode('none')).toBe('none');
   });
 
   it('defaults the backing volume to full and repairs bad saved values', () => {

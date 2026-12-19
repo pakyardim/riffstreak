@@ -198,7 +198,7 @@ const PracticeToolbarImpl: React.FC<PracticeToolbarProps> = ({
   const showPartVolume = !free && settings.backing === 'full';
   const partVolumePct = Math.round(settings.partVolume * 100);
   let partVolumeTitle =
-    'How loud the song’s own part plays under yours: your track in the tab, the guitar in the song’s recording. Takes keep the song without it.';
+    'How loud the song’s own part plays under yours: your track in the tab, the guitar in the song’s recording. Takes keep it at this level.';
   if (listening) {
     partVolumeTitle = 'Listening plays the song as it is';
   } else if (backingLocked) {
