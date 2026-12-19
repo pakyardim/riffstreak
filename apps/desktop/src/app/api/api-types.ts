@@ -20,6 +20,11 @@ export interface SongPracticeSettings {
   backing?: BackingMode;
   /** Gain of the song's tracks (0..1); the metronome is not affected. */
   backingVolume?: number;
+  /**
+   * Gain of the song's own part under a full backing (0..1): your track in the tab's synth, the
+   * guitar in the song's recording. Below 1 it plays quietly under yours.
+   */
+  partVolume?: number;
   /** Inclusive score bar index range of the last loop, null = whole song. */
   loopBars?: [number, number] | null;
   loopEnabled?: boolean;

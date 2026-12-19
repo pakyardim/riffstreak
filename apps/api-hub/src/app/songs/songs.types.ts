@@ -62,6 +62,7 @@ export interface SongPracticeSettings {
   countIn?: boolean;
   backing?: 'full' | 'mute-mine' | 'mine-only' | 'none';
   backingVolume?: number;
+  partVolume?: number;
   loopBars?: [number, number] | null;
   loopEnabled?: boolean;
   tuningOffset?: number;

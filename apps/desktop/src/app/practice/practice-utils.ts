@@ -207,6 +207,8 @@ export interface ResolvedPracticeSettings {
   backing: BackingMode;
   /** Gain of the song's tracks, 0..1 (the metronome keeps its own level). */
   backingVolume: number;
+  /** Gain of the song's own part (your track / the recording's guitar) under a full backing, 0..1. */
+  partVolume: number;
   /** Inclusive score bar index range, null = whole song. */
   loopBars: [number, number] | null;
   loopEnabled: boolean;
@@ -339,6 +341,7 @@ export function resolvePracticeSettings(
     countIn: s.countIn ?? true,
     backing: s.backing && BACKING_MODES.includes(s.backing) ? s.backing : 'mute-mine',
     backingVolume: clampBackingVolume(s.backingVolume),
+    partVolume: clampBackingVolume(s.partVolume),
     loopBars: normalizeBarRange(s.loopBars, summary.barCount),
     loopEnabled: s.loopEnabled ?? false,
     tuningOffset: clampTuningOffset(s.tuningOffset),
@@ -355,6 +358,7 @@ export function toSongPracticeSettings(r: ResolvedPracticeSettings): SongPractic
     countIn: r.countIn,
     backing: r.backing,
     backingVolume: r.backingVolume,
+    partVolume: r.partVolume,
     loopBars: r.loopBars,
     loopEnabled: r.loopEnabled,
     tuningOffset: r.tuningOffset,
@@ -434,6 +438,7 @@ export function sameSettings(a: ResolvedPracticeSettings, b: ResolvedPracticeSet
     a.countIn === b.countIn &&
     a.backing === b.backing &&
     a.backingVolume === b.backingVolume &&
+    a.partVolume === b.partVolume &&
     a.loopEnabled === b.loopEnabled &&
     a.tuningOffset === b.tuningOffset &&
     a.backingSource === b.backingSource &&
@@ -500,6 +505,34 @@ export function effectivePlayback(
     backing: settings.backing,
     metronome: settings.metronome || settings.backing === 'none',
   };
+}
+
+/**
+ * Gain of the song's own part in what plays: `partVolume` under a full backing while practising
+ * (listening plays the song as it is).
+ */
+export function effectivePartVolume(
+  settings: Pick<ResolvedPracticeSettings, 'backing' | 'mode' | 'partVolume'>,
+  opts: { listening: boolean }
+): number {
+  return effectivePlayback({ ...settings, metronome: false }, opts).backing === 'full' &&
+    !opts.listening
+    ? settings.partVolume
+    : 1;
+}
+
+/**
+ * What a take keeps of the backing it played: never the song's own part, so its full mix is your
+ * part over the rest of the song, however loud the song's part played under yours.
+ */
+export function takeBackingMode(played: BackingMode): BackingMode {
+  switch (played) {
+    case 'full':
+    case 'mute-mine':
+      return 'mute-mine';
+    default:
+      return 'none';
+  }
 }
 
 /**

@@ -195,6 +195,15 @@ const PracticeToolbarImpl: React.FC<PracticeToolbarProps> = ({
   const backingVolumeTitle = backingSilent
     ? 'No song plays with this backing'
     : 'Song volume (the metronome keeps its own level)';
+  const showPartVolume = !free && settings.backing === 'full';
+  const partVolumePct = Math.round(settings.partVolume * 100);
+  let partVolumeTitle =
+    'How loud the song’s own part plays under yours: your track in the tab, the guitar in the song’s recording. Takes keep the song without it.';
+  if (listening) {
+    partVolumeTitle = 'Listening plays the song as it is';
+  } else if (backingLocked) {
+    partVolumeTitle = 'Stop playback to change the recording’s guitar level';
+  }
 
   const speedSlider = (
     <Slider
@@ -389,6 +398,23 @@ const PracticeToolbarImpl: React.FC<PracticeToolbarProps> = ({
             />
             <span className="tabular w-9 text-callout text-secondary">{backingVolumePct}%</span>
           </span>
+          {showPartVolume ? (
+            <span className="flex items-center gap-1.5" title={partVolumeTitle}>
+              <Guitar aria-hidden className="size-3.5 shrink-0 text-secondary" />
+              <Slider
+                aria-label="Song’s own part volume"
+                aria-valuetext={`${partVolumePct} percent`}
+                min={0}
+                max={100}
+                step={BACKING_VOLUME_STEP * 100}
+                value={partVolumePct}
+                disabled={listening || backingLocked}
+                onChange={(v) => onChange({ partVolume: clampBackingVolume(v / 100) })}
+                className="w-16"
+              />
+              <span className="tabular w-9 text-callout text-secondary">{partVolumePct}%</span>
+            </span>
+          ) : null}
         </div>
 
         <div className="flex items-center gap-2" title={speedTitle}>

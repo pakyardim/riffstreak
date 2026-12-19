@@ -4,6 +4,7 @@ import {
   calibrationStats,
   clampSpeed,
   effectiveBackingSource,
+  effectivePartVolume,
   effectivePlayback,
   formatDuration,
   formatOffsetMs,
@@ -19,6 +20,7 @@ import {
   sameSettings,
   sheetNotationFor,
   stepSpeed,
+  takeBackingMode,
   tendencyText,
   titleFromFileName,
   toSongPracticeSettings,
@@ -220,6 +222,26 @@ describe('tracks and settings', () => {
     expect(sameSettings({ ...s, loopBars: [1, 2] }, { ...s, loopBars: [1, 2] })).toBe(true);
     expect(sameSettings({ ...s, loopBars: [1, 2] }, { ...s, loopBars: [1, 3] })).toBe(false);
     expect(sameSettings(s, { ...s, backingVolume: 0.5 })).toBe(false);
+    expect(sameSettings(s, { ...s, partVolume: 0.5 })).toBe(false);
+  });
+
+  it('plays the song\'s own part at its volume only under a full backing while practising', () => {
+    const tracks = summary([track({ index: 0 })]);
+    expect(resolvePracticeSettings(null, tracks).partVolume).toBe(1);
+    expect(resolvePracticeSettings({ partVolume: 0.33 }, tracks).partVolume).toBe(0.35);
+    const s = { ...resolvePracticeSettings({ backing: 'full' }, tracks), partVolume: 0.3 };
+    expect(toSongPracticeSettings(s).partVolume).toBe(0.3);
+    expect(effectivePartVolume(s, { listening: false })).toBe(0.3);
+    expect(effectivePartVolume(s, { listening: true })).toBe(1);
+    expect(effectivePartVolume({ ...s, backing: 'mute-mine' }, { listening: false })).toBe(1);
+    expect(effectivePartVolume({ ...s, mode: 'free' }, { listening: false })).toBe(1);
+  });
+
+  it('never keeps the song\'s own part in a take', () => {
+    expect(takeBackingMode('full')).toBe('mute-mine');
+    expect(takeBackingMode('mute-mine')).toBe('mute-mine');
+    expect(takeBackingMode('mine-only')).toBe('none');
+    expect(takeBackingMode('none')).toBe('none');
   });
 
   it('defaults the backing volume to full and repairs bad saved values', () => {

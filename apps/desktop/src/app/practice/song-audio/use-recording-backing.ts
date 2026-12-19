@@ -63,6 +63,14 @@ export function useRecordingBacking(cfg: RecordingBackingConfig): RecordingBacki
     if (bytes === undefined) {
       bytes = songAudioApi.file(songId, which).then((b) => new Uint8Array(b));
       const cache = bytesRef.current;
+      if (which.startsWith('mix-')) {
+        // A guitar level replaces the last one (each is a song's worth of audio).
+        for (const key of cache.keys()) {
+          if (key.startsWith('mix-')) {
+            cache.delete(key);
+          }
+        }
+      }
       bytes.catch(() => cache.delete(which));
       cache.set(which, bytes);
     }

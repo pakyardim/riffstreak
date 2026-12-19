@@ -35,6 +35,7 @@ import { PracticeToolbar } from '../practice/practice-toolbar';
 import {
   allowedSettingsPatch,
   effectiveBackingSource,
+  effectivePartVolume,
   effectivePlayback,
   FORMAT_LABELS,
   formatDuration,
@@ -47,8 +48,13 @@ import {
   resolvePracticeSettings,
   sameSettings,
   toSongPracticeSettings,
+  takeBackingMode,
 } from '../practice/practice-utils';
-import { renderBacking, type TakeBacking } from '../practice/recording/backing-render';
+import {
+  type BackingPasses,
+  renderBacking,
+  type TakeBacking,
+} from '../practice/recording/backing-render';
 import {
   type RecordingInput,
   recordingInputOf,
@@ -362,7 +368,15 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
   const recordingInfo = songRecording.status === 'ready' ? songRecording.info : null;
   const source = effectiveBackingSource(settings, recordingInfo != null);
   const playback = effectivePlayback(settings, { listening });
-  const recordingFile = source === 'recording' ? recordingFileFor(playback.backing) : null;
+  const partVolume = effectivePartVolume(settings, { listening });
+  // The recording's guitar level is a file of its own (made in a moment): the slider's last value.
+  const [recordingPartVolume, setRecordingPartVolume] = useState(partVolume);
+  useEffect(() => {
+    const timer = setTimeout(() => setRecordingPartVolume(partVolume), 250);
+    return () => clearTimeout(timer);
+  }, [partVolume]);
+  const recordingFile =
+    source === 'recording' ? recordingFileFor(playback.backing, recordingPartVolume) : null;
   const recordingPreload = useMemo(
     (): SongAudioFile[] => (source === 'recording' ? ['original'] : []),
     [source]
@@ -423,6 +437,7 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
     trackIndex: settings.trackIndex,
     backing: playback.backing,
     backingVolume: settings.backingVolume,
+    partVolume,
     metronome: playback.metronome,
     countIn: settings.countIn && !listening,
     speed: settings.speed,
@@ -642,7 +657,9 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
   audioRef.current = audio;
   const takeInput = useCallback((): RecordingInput => recordingInputOf(audioRef.current), []);
   // The recording holds what RiffStreak played, metronome included: each take's backing is
-  // rendered again without it, from what the take plays (read when the take starts).
+  // rendered again without it, from what the take plays (read when the take starts). The take
+  // keeps the song without its own part, even when that part played (quietly) under yours: the
+  // render of what played only places the backing in the recording.
   const takeBacking = useCallback((): BackingRenderer | null => {
     const ref = practiceReferenceRef.current;
     if (!api || !ref) {
@@ -650,23 +667,29 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
     }
     const s = settingsRef.current;
     const played = effectivePlayback(s, { listening: false });
-    if (played.backing === 'none') {
+    const kept = takeBackingMode(played.backing);
+    if (kept === 'none') {
       return () => Promise.resolve(null);
     }
+    const startTick = resolveStartTick(api.tickPosition, ref, range);
+    const endTick = range?.endTick ?? ref.totalTicks;
+    const looped = s.loopEnabled && s.mode === 'realtime';
     const file = recordingFileRef.current;
     if (recordingPlaysRef.current && file) {
+      const keptFile = recordingFileFor(kept);
+      if (!keptFile) {
+        return () => Promise.resolve(null);
+      }
       // The recording has no metronome: only the page's count-in clicks are to be taken out.
-      if (!s.countIn) {
+      if (keptFile === file && !s.countIn) {
         return null;
       }
-      const startTick = resolveStartTick(api.tickPosition, ref, range);
       const startMs = tickToMs(ref.tempoMap, startTick);
-      const endMs = tickToMs(ref.tempoMap, range?.endTick ?? ref.totalTicks);
-      const looped = s.loopEnabled && s.mode === 'realtime';
-      return async (sampleRate) => {
+      const endMs = tickToMs(ref.tempoMap, endTick);
+      const cut = async (which: SongAudioFile, sampleRate: number): Promise<BackingPasses> => {
         const bytes = await songAudioApi.segment(
           song.id,
-          file,
+          which,
           startMs,
           endMs,
           s.speed,
@@ -675,17 +698,32 @@ const SongPlayer: React.FC<{ data: LoadedSong; back: React.ReactNode; active: bo
         const first = new Int16Array(bytes, 0, bytes.byteLength >> 1);
         return { first, looped: looped ? first : null };
       };
+      return async (sampleRate) => {
+        const backing = await cut(keptFile, sampleRate);
+        return keptFile === file ? backing : { ...backing, played: await cut(file, sampleRate) };
+      };
     }
     const take: TakeBacking = {
       trackIndex: s.trackIndex,
-      backing: played.backing,
+      backing: kept,
       backingVolume: s.backingVolume,
       speed: s.speed,
-      startTick: resolveStartTick(api.tickPosition, ref, range),
-      endTick: range?.endTick ?? ref.totalTicks,
-      looping: s.loopEnabled && s.mode === 'realtime',
+      startTick,
+      endTick,
+      looping: looped,
     };
-    return (sampleRate) => renderBacking(api, score, take, sampleRate);
+    if (kept === played.backing) {
+      return (sampleRate) => renderBacking(api, score, take, sampleRate);
+    }
+    const heard: TakeBacking = {
+      ...take,
+      backing: played.backing,
+      partVolume: effectivePartVolume(s, { listening: false }),
+    };
+    return async (sampleRate) => {
+      const backing = await renderBacking(api, score, take, sampleRate);
+      return { ...backing, played: await renderBacking(api, score, heard, sampleRate) };
+    };
   }, [api, score, range, song.id]);
   const takeRecording = useTakeRecording(
     session.status,

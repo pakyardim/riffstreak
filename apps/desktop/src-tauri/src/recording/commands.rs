@@ -386,9 +386,11 @@ pub struct BackingReplaced {
 /// Puts the backing rendered without the metronome in place of a finished take's recorded app
 /// stem (backing, metronome and count-in), or drops the stem when nothing was rendered.
 ///
-/// Raw body, little endian: u32 path length, the take's path (UTF-8), u32 frames of the first
-/// pass, then 16-bit stereo samples at the take's rate: the first pass, then one loop pass (none
-/// for a take that does not loop). No samples: the take keeps the guitar only.
+/// Raw body, little endian: u32 path length, the take's path (UTF-8), then one or two renders,
+/// each u32 frames of the first pass, u32 frames of the loop pass (0 for a take that does not
+/// loop), then their 16-bit stereo samples at the take's rate. The first render is put in the
+/// take; the second, when given, is what the take played (when the first leaves the song's guitar
+/// out) and places it. No render: the take keeps the guitar only.
 #[tauri::command]
 pub async fn recording_replace_backing(
     app: AppHandle,
@@ -397,18 +399,16 @@ pub async fn recording_replace_backing(
     let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
         return Err("Expected the rendered backing as raw bytes.".into());
     };
-    let (path, first_frames, samples) = parse_backing_body(body)?;
+    let (path, renders) = parse_backing_body(body)?;
     blocking(move || {
         ensure_not_recording(&app, &path)?;
         let wav = library::checked_temp_wav(&recordings_dir(&app)?, &path)?;
         let fail = |err: std::io::Error| format!("Could not update the take: {err}");
-        let first = &samples[..(first_frames * 2).min(samples.len())];
-        if first.is_empty() {
+        let Some(kept) = renders.first().filter(|r| !r.first.is_empty()) else {
             backing::remove(&wav).map_err(fail)?;
             return Ok(BackingReplaced { has_backing: false });
-        }
-        let looped = Some(&samples[first.len()..]).filter(|rest| !rest.is_empty());
-        match backing::replace(&wav, first, looped).map_err(fail)? {
+        };
+        match backing::replace(&wav, kept, renders.get(1)).map_err(fail)? {
             Some(replaced) => {
                 log::info!(
                     "Backing re-rendered without the metronome: {} pass(es), gain {:.2}",
@@ -428,22 +428,34 @@ pub async fn recording_replace_backing(
     .await
 }
 
-fn parse_backing_body(body: &[u8]) -> Result<(PathBuf, usize, Vec<i16>), String> {
+fn parse_backing_body(body: &[u8]) -> Result<(PathBuf, Vec<backing::Render>), String> {
     let invalid = || "The rendered backing is malformed.".to_string();
     let u32_at = |at: usize| -> Result<usize, String> {
         let bytes = body.get(at..at + 4).ok_or_else(invalid)?;
         Ok(u32::from_le_bytes(bytes.try_into().unwrap()) as usize)
     };
+    let samples_at = |at: usize, frames: usize| -> Result<Vec<i16>, String> {
+        let bytes = body.get(at..at + frames * 4).ok_or_else(invalid)?;
+        Ok(bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect())
+    };
     let path_len = u32_at(0)?;
     let path = body.get(4..4 + path_len).ok_or_else(invalid)?;
     let path = PathBuf::from(std::str::from_utf8(path).map_err(|_| invalid())?);
-    let first_frames = u32_at(4 + path_len)?;
-    let data = &body[8 + path_len..];
-    if data.len() % 4 != 0 {
-        return Err(invalid());
+    let mut at = 4 + path_len;
+    let mut renders = Vec::new();
+    while at < body.len() {
+        if renders.len() == 2 {
+            return Err(invalid());
+        }
+        let (first_frames, loop_frames) = (u32_at(at)?, u32_at(at + 4)?);
+        at += 8;
+        let first = samples_at(at, first_frames)?;
+        at += first_frames * 4;
+        let looped = samples_at(at, loop_frames)?;
+        at += loop_frames * 4;
+        renders.push(backing::Render { first, looped: Some(looped).filter(|l| !l.is_empty()) });
     }
-    let samples = data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
-    Ok((path, first_frames, samples))
+    Ok((path, renders))
 }
 
 #[tauri::command]
@@ -493,14 +505,26 @@ mod tests {
         let path = "/cache/recordings/session-a-1.wav";
         let mut body = (path.len() as u32).to_le_bytes().to_vec();
         body.extend_from_slice(path.as_bytes());
-        body.extend_from_slice(&1u32.to_le_bytes());
-        for sample in [1i16, -2, 3, -4] {
-            body.extend_from_slice(&sample.to_le_bytes());
-        }
-        let (parsed, first, samples) = parse_backing_body(&body).unwrap();
+        let mut render = |first: &[i16], looped: &[i16]| {
+            body.extend_from_slice(&(first.len() as u32 / 2).to_le_bytes());
+            body.extend_from_slice(&(looped.len() as u32 / 2).to_le_bytes());
+            for sample in first.iter().chain(looped) {
+                body.extend_from_slice(&sample.to_le_bytes());
+            }
+        };
+        render(&[1, -2, 3, -4], &[]);
+        render(&[5, 6], &[7, 8]);
+        let (parsed, renders) = parse_backing_body(&body).unwrap();
         assert_eq!(parsed, PathBuf::from(path));
-        assert_eq!(first, 1);
-        assert_eq!(samples, vec![1, -2, 3, -4]);
+        assert_eq!(
+            renders,
+            vec![
+                backing::Render { first: vec![1, -2, 3, -4], looped: None },
+                backing::Render { first: vec![5, 6], looped: Some(vec![7, 8]) },
+            ]
+        );
+        let path_only = 4 + path.len();
+        assert_eq!(parse_backing_body(&body[..path_only]).unwrap().1, vec![]);
         assert!(parse_backing_body(&body[..body.len() - 1]).is_err());
         assert!(parse_backing_body(&[9, 0, 0, 0, b'x']).is_err());
     }

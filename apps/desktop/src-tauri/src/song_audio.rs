@@ -10,7 +10,9 @@
 //!
 //! The Python envs come from tools/backing/install.sh; the scripts are built into the app.
 //!
-//! `<app data>/song-audio/<song id>/`: original.flac, no-guitar.flac, guitar.flac, recording.json
+//! `<app data>/song-audio/<song id>/`: original.flac, no-guitar.flac, guitar.flac, recording.json,
+//! and the last few mix-NN.flac: the song with its guitar at NN percent (`song_audio_mix`), so the
+//! guitar can play quietly under the player's.
 
 use std::fs;
 use std::io::{self, Read};
@@ -74,14 +76,27 @@ fn song_dir(app: &AppHandle, song_id: &str) -> Result<PathBuf, String> {
     Ok(base.join("song-audio").join(song_id))
 }
 
-/// The three files RiffStreak can play.
-fn file_name(which: &str) -> Result<&'static str, String> {
+/// The files RiffStreak can play: the three of the recording, and `mix-NN`, the song with its
+/// guitar at NN percent (1..=99, made by `song_audio_mix`).
+fn file_name(which: &str) -> Result<String, String> {
     match which {
-        "original" => Ok("original.flac"),
-        "no-guitar" => Ok("no-guitar.flac"),
-        "guitar" => Ok("guitar.flac"),
-        _ => Err(format!("Unknown recording file: {which}")),
+        "original" | "no-guitar" | "guitar" => Ok(format!("{which}.flac")),
+        _ => mix_percent(which)
+            .map(mix_file_name)
+            .ok_or_else(|| format!("Unknown recording file: {which}")),
     }
+}
+
+fn mix_percent(which: &str) -> Option<u8> {
+    let digits = which.strip_prefix("mix-")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|p| (1..=99).contains(p))
+}
+
+fn mix_file_name(percent: u8) -> String {
+    format!("mix-{percent}.flac")
 }
 
 #[derive(Serialize)]
@@ -492,6 +507,100 @@ pub async fn song_audio_file(
     Ok(Response::new(bytes))
 }
 
+/// Mixes made at most: a new one deletes the oldest.
+const KEPT_MIXES: usize = 3;
+/// One mix at a time: a mix being made is not deleted by another.
+static MIXING: Mutex<()> = Mutex::new(());
+
+/// Makes `mix-<percent>` (see `file_name`) when it is not there yet: no-guitar.flac plus
+/// guitar.flac at `percent`, on the recording's time axis.
+#[tauri::command]
+pub async fn song_audio_mix(app: AppHandle, song_id: String, percent: u8) -> Result<(), String> {
+    let dir = song_dir(&app, &song_id)?;
+    if !(1..=99).contains(&percent) {
+        return Err(format!("Invalid guitar level: {percent}%"));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _one = MIXING.lock().unwrap_or_else(|e| e.into_inner());
+        make_mix(&dir, percent)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn make_mix(dir: &Path, percent: u8) -> Result<(), String> {
+    let path = dir.join(mix_file_name(percent));
+    if path.is_file() {
+        // Newest again, so the next mixes do not delete it first.
+        let _ = fs::File::options()
+            .append(true)
+            .open(&path)
+            .and_then(|f| f.set_modified(SystemTime::now()));
+        return Ok(());
+    }
+    let temp = path.with_extension("flac.part");
+    let out = command("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(dir.join("no-guitar.flac"))
+        .arg("-i")
+        .arg(dir.join("guitar.flac"))
+        .args([
+            "-filter_complex",
+            &format!(
+                "[1:a]volume={:.2}[g];[0:a][g]amix=inputs=2:duration=longest:normalize=0",
+                f64::from(percent) / 100.0
+            ),
+            "-ar",
+            &SAMPLE_RATE.to_string(),
+            "-ac",
+            "2",
+            "-c:a",
+            "flac",
+            "-sample_fmt",
+            "s16",
+            "-frame_size",
+            "4096",
+            "-f",
+            "flac",
+        ])
+        .arg(&temp)
+        .output()
+        .map_err(|e| format!("ffmpeg could not start: {e}"))?;
+    if let Err(e) = check(&out, "The guitar could not be mixed in") {
+        let _ = fs::remove_file(&temp);
+        return Err(e);
+    }
+    fs::rename(&temp, &path).map_err(|e| e.to_string())?;
+    prune_mixes(dir, KEPT_MIXES);
+    Ok(())
+}
+
+/// Deletes all but the `keep` newest mixes.
+fn prune_mixes(dir: &Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut mixes: Vec<(SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.strip_suffix(".flac").and_then(mix_percent).is_some()
+        })
+        .map(|e| {
+            let modified = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(UNIX_EPOCH);
+            (modified, e.path())
+        })
+        .collect();
+    mixes.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in mixes.into_iter().skip(keep) {
+        let _ = fs::remove_file(path);
+    }
+}
+
 /// `start_ms..end_ms` of one of the files as the practice page plays it at `speed` (pitch kept),
 /// as 16-bit stereo samples at `sample_rate`: a take's backing without the metronome.
 #[tauri::command]
@@ -584,6 +693,73 @@ pub async fn song_audio_delete(app: AppHandle, song_id: String) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_the_files_and_the_mixes() {
+        assert_eq!(file_name("no-guitar").unwrap(), "no-guitar.flac");
+        assert_eq!(file_name("mix-35").unwrap(), "mix-35.flac");
+        assert_eq!(file_name("mix-035").unwrap(), "mix-35.flac");
+        for bad in [
+            "mix-0", "mix-100", "mix-", "mix-+5", "mix-5.5", "mix-../x", "other",
+        ] {
+            assert!(file_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn mixes_the_guitar_in_at_its_level_and_keeps_the_newest_mixes() {
+        if find_program("ffmpeg").is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("riffstreak-mix-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // Half a second of a 1 kHz tone each.
+        for (name, volume) in [("no-guitar.flac", "0.2"), ("guitar.flac", "0.4")] {
+            let out = command("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i"])
+                .arg(format!(
+                    "sine=frequency=1000:sample_rate=44100:duration=0.5,volume={volume}"
+                ))
+                .args(["-ac", "2", "-c:a", "flac"])
+                .arg(dir.join(name))
+                .output()
+                .unwrap();
+            check(&out, "test file").unwrap();
+        }
+        let peak = |name: &str| -> u16 {
+            let out = command("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(dir.join(name))
+                .args(["-f", "s16le", "-"])
+                .output()
+                .unwrap();
+            out.stdout
+                .chunks_exact(2)
+                .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs())
+                .max()
+                .unwrap()
+        };
+        make_mix(&dir, 50).unwrap();
+        // The tones are in phase: the peaks add up.
+        let expected = f64::from(peak("no-guitar.flac")) + 0.5 * f64::from(peak("guitar.flac"));
+        let mixed = f64::from(peak("mix-50.flac"));
+        assert!((mixed - expected).abs() < 20.0, "{mixed} vs {expected}");
+
+        for percent in [10, 20, 30] {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            make_mix(&dir, percent).unwrap();
+        }
+        let mut left: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("mix-"))
+            .collect();
+        left.sort();
+        assert_eq!(left, ["mix-10.flac", "mix-20.flac", "mix-30.flac"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn slow_speeds_chain_atempo_filters() {

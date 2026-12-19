@@ -12,6 +12,8 @@ export interface TakeBacking {
   backing: BackingMode;
   /** Gain of the song's tracks, 0..1. */
   backingVolume: number;
+  /** Gain of your track under a full backing, 0..1 (default 1). */
+  partVolume?: number;
   speed: number;
   /** Playback ticks of the first pass (end exclusive). */
   startTick: number;
@@ -21,10 +23,19 @@ export interface TakeBacking {
 }
 
 /** Interleaved stereo, 16-bit. */
-export interface RenderedBacking {
+export interface BackingPasses {
   first: Int16Array;
   /** One more pass for a looping take (the recorder places as many as the take holds). */
   looped: Int16Array | null;
+}
+
+/** The backing a take keeps. */
+export interface RenderedBacking extends BackingPasses {
+  /**
+   * What the take played, when the backing kept leaves part of it out (the song's guitar): the
+   * recorder finds the passes, and matches the level, with it.
+   */
+  played?: BackingPasses;
 }
 
 /** Milliseconds rendered per call (the exporter runs in a worker). */
@@ -79,7 +90,10 @@ export function backingExportOptions(
     take.trackIndex
   );
   for (const track of score.tracks) {
-    const volume = plan.mute.includes(track.index) ? 0 : take.backingVolume;
+    const part = take.backing === 'full' && track.index === take.trackIndex;
+    const volume = plan.mute.includes(track.index)
+      ? 0
+      : take.backingVolume * (part ? (take.partVolume ?? 1) : 1);
     // Keyed by MIDI channel: this goes to the synth directly, not through AlphaTabApi.
     options.trackVolume.set(track.playbackInfo.primaryChannel, volume);
     options.trackVolume.set(track.playbackInfo.secondaryChannel, volume);
@@ -156,24 +170,31 @@ export async function renderBacking(
 }
 
 /**
- * Body of `recording_replace_backing`: u32 path length, path (UTF-8), u32 frames of the first
- * pass, then the samples (first pass, then the loop pass), all little endian. No backing:
- * no samples.
+ * Body of `recording_replace_backing`, little endian: u32 path length, path (UTF-8), then the
+ * backing kept and, when given, what the take played, each as u32 frames of the first pass, u32
+ * frames of the loop pass, then their samples. No backing: the path only.
  */
 export function backingBody(path: string, backing: RenderedBacking | null): Uint8Array {
   const pathBytes = new TextEncoder().encode(path);
-  const first = backing?.first ?? new Int16Array(0);
-  const looped = backing?.looped ?? new Int16Array(0);
-  const body = new Uint8Array(8 + pathBytes.length + (first.length + looped.length) * 2);
+  const renders = backing ? [backing, ...(backing.played ? [backing.played] : [])] : [];
+  const size = renders.reduce(
+    (n, r) => n + 8 + (r.first.length + (r.looped?.length ?? 0)) * 2,
+    4 + pathBytes.length
+  );
+  const body = new Uint8Array(size);
   const view = new DataView(body.buffer);
   view.setUint32(0, pathBytes.length, true);
   body.set(pathBytes, 4);
-  view.setUint32(4 + pathBytes.length, first.length / 2, true);
-  let at = 8 + pathBytes.length;
-  for (const samples of [first, looped]) {
-    for (const s of samples) {
-      view.setInt16(at, s, true);
-      at += 2;
+  let at = 4 + pathBytes.length;
+  for (const { first, looped } of renders) {
+    view.setUint32(at, first.length / 2, true);
+    view.setUint32(at + 4, (looped?.length ?? 0) / 2, true);
+    at += 8;
+    for (const samples of [first, looped ?? []]) {
+      for (const s of samples) {
+        view.setInt16(at, s, true);
+        at += 2;
+      }
     }
   }
   return body;

@@ -1,9 +1,11 @@
+import { invoke } from '@tauri-apps/api/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
   prepareBody,
   rankCandidates,
   recordingFileFor,
   searchQuery,
+  songAudioApi,
   type SongAudioCandidate,
 } from './song-audio-api';
 
@@ -66,6 +68,35 @@ describe('recordingFileFor', () => {
     expect(recordingFileFor('mute-mine')).toBe('no-guitar');
     expect(recordingFileFor('mine-only')).toBe('guitar');
     expect(recordingFileFor('none')).toBeNull();
+  });
+
+  it('mixes the guitar in at the part volume under a full backing', () => {
+    expect(recordingFileFor('full', 1)).toBe('original');
+    expect(recordingFileFor('full', 0.35)).toBe('mix-35');
+    expect(recordingFileFor('full', 0.004)).toBe('no-guitar');
+    expect(recordingFileFor('mute-mine', 0.35)).toBe('no-guitar');
+    expect(recordingFileFor('mine-only', 0.35)).toBe('guitar');
+  });
+});
+
+describe('songAudioApi', () => {
+  it('makes a mix before reading or cutting it', async () => {
+    const calls = vi.mocked(invoke);
+    calls.mockReset();
+    calls.mockResolvedValue(new ArrayBuffer(0));
+    await songAudioApi.file('s', 'mix-35');
+    await songAudioApi.segment('s', 'mix-40', 0, 1000, 1, 48_000);
+    await songAudioApi.file('s', 'original');
+    expect(calls.mock.calls.map((c) => [c[0], c[1]])).toEqual([
+      ['song_audio_mix', { songId: 's', percent: 35 }],
+      ['song_audio_file', { songId: 's', which: 'mix-35' }],
+      ['song_audio_mix', { songId: 's', percent: 40 }],
+      [
+        'song_audio_segment',
+        { songId: 's', which: 'mix-40', startMs: 0, endMs: 1000, speed: 1, sampleRate: 48_000 },
+      ],
+      ['song_audio_file', { songId: 's', which: 'original' }],
+    ]);
   });
 });
 

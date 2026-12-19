@@ -9,8 +9,11 @@ import type { RecordingSyncPoint } from '@riffstreak/practice-engine';
  * played bar of the tab in it. The practice page plays one of them in place of alphaTab's synth.
  */
 
-/** The three files of a recording. */
-export type SongAudioFile = 'original' | 'no-guitar' | 'guitar';
+/**
+ * The three files of a recording, and `mix-NN`: the song with its guitar at NN percent (1..99),
+ * made from the separated files when first asked for.
+ */
+export type SongAudioFile = 'original' | 'no-guitar' | 'guitar' | `mix-${number}`;
 
 export interface SongAudioTools {
   ffmpeg: boolean;
@@ -133,25 +136,29 @@ export const songAudioApi = {
   prepare: (request: PrepareRequest): Promise<SongAudioInfo> =>
     invoke<SongAudioInfo>('song_audio_prepare', prepareBody(request)),
   /** One of the files as stored (FLAC). */
-  file: (songId: string, which: SongAudioFile): Promise<ArrayBuffer> =>
-    invoke<ArrayBuffer>('song_audio_file', { songId, which }),
+  file: async (songId: string, which: SongAudioFile): Promise<ArrayBuffer> => {
+    await ensureMix(songId, which);
+    return invoke<ArrayBuffer>('song_audio_file', { songId, which });
+  },
   /** `startMs..endMs` of a file at `speed` (pitch kept): interleaved stereo, 16-bit. */
-  segment: (
+  segment: async (
     songId: string,
     which: SongAudioFile,
     startMs: number,
     endMs: number,
     speed: number,
     sampleRate: number
-  ): Promise<ArrayBuffer> =>
-    invoke<ArrayBuffer>('song_audio_segment', {
+  ): Promise<ArrayBuffer> => {
+    await ensureMix(songId, which);
+    return invoke<ArrayBuffer>('song_audio_segment', {
       songId,
       which,
       startMs,
       endMs,
       speed,
       sampleRate,
-    }),
+    });
+  },
   remove: (songId: string): Promise<void> => invoke<void>('song_audio_delete', { songId }),
   onProgress: (handler: (songId: string, step: SongAudioStep) => void): Promise<() => void> =>
     listen<{ songId: string; step: SongAudioStep }>('song-audio-progress', (e) =>
@@ -159,11 +166,32 @@ export const songAudioApi = {
     ),
 };
 
-/** The file that plays a backing mode; null: nothing of the recording is heard. */
-export function recordingFileFor(backing: BackingMode): SongAudioFile | null {
+/** Makes a mix file (quick: about a third of a second for a song) unless it is there. */
+async function ensureMix(songId: string, which: SongAudioFile): Promise<void> {
+  const percent = mixPercent(which);
+  if (percent != null) {
+    await invoke<void>('song_audio_mix', { songId, percent });
+  }
+}
+
+function mixPercent(which: SongAudioFile): number | null {
+  const match = /^mix-(\d+)$/.exec(which);
+  return match ? Number(match[1]) : null;
+}
+
+/**
+ * The file that plays a backing mode; null: nothing of the recording is heard. `partVolume`
+ * (0..1) is the song's guitar under a full backing.
+ */
+export function recordingFileFor(backing: BackingMode, partVolume = 1): SongAudioFile | null {
   switch (backing) {
-    case 'full':
-      return 'original';
+    case 'full': {
+      const percent = Math.round(partVolume * 100);
+      if (percent >= 100) {
+        return 'original';
+      }
+      return percent <= 0 ? 'no-guitar' : `mix-${percent}`;
+    }
     case 'mute-mine':
       return 'no-guitar';
     case 'mine-only':

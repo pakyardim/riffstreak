@@ -181,7 +181,8 @@ mod probe {
             std::fs::copy(&summary.path, &original).map_err(|e| e.to_string())?;
             println!("original:   {}", original.display());
             let started = std::time::Instant::now();
-            let replaced = app_lib::recording::backing::replace(&summary.path, &samples, None)
+            let render = app_lib::recording::backing::Render { first: samples, looped: None };
+            let replaced = app_lib::recording::backing::replace(&summary.path, &render, None)
                 .map_err(|e| format!("replace: {e}"))?;
             println!("replaced:   {replaced:?} in {:.2}s", started.elapsed().as_secs_f64());
         }

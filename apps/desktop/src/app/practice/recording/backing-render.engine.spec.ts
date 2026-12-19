@@ -196,22 +196,34 @@ describe('renderBacking', () => {
     const muted = exportBacking(score, { ...take(1), backing: 'mute-mine' });
     expect(rms(muted)).toBe(0);
   });
+
+  it('plays your track at the part volume under a full backing', () => {
+    const full = rms(exportBacking(score, take(1)));
+    expect(rms(exportBacking(score, { ...take(1), partVolume: 0 }))).toBe(0);
+    const quiet = rms(exportBacking(score, { ...take(1), partVolume: 0.5 }));
+    expect(quiet).toBeGreaterThan(full * 0.2);
+    expect(quiet).toBeLessThan(full * 0.8);
+  });
 });
 
 describe('backingBody', () => {
-  it('packs the path, the first pass and the loop pass', () => {
+  it('packs the path, then each render as its pass sizes and samples', () => {
     const body = backingBody('/a/ü.wav', {
       first: new Int16Array([1, -2, 3, -4]),
       looped: new Int16Array([5, 6]),
+      played: { first: new Int16Array([7, 8]), looped: null },
     });
     const view = new DataView(body.buffer);
     const pathLength = view.getUint32(0, true);
     expect(new TextDecoder().decode(body.slice(4, 4 + pathLength))).toBe('/a/ü.wav');
-    expect(view.getUint32(4 + pathLength, true)).toBe(2);
-    const samples = Array.from({ length: 6 }, (_, i) =>
-      view.getInt16(8 + pathLength + i * 2, true)
-    );
-    expect(samples).toEqual([1, -2, 3, -4, 5, 6]);
-    expect(backingBody('/x.wav', null).length).toBe(8 + 6);
+    const words = (from: number, n: number, read: (at: number) => number, size: number) =>
+      Array.from({ length: n }, (_, i) => read(from + i * size));
+    const at = 4 + pathLength;
+    expect(words(at, 2, (o) => view.getUint32(o, true), 4)).toEqual([2, 1]);
+    expect(words(at + 8, 6, (o) => view.getInt16(o, true), 2)).toEqual([1, -2, 3, -4, 5, 6]);
+    expect(words(at + 20, 2, (o) => view.getUint32(o, true), 4)).toEqual([1, 0]);
+    expect(words(at + 28, 2, (o) => view.getInt16(o, true), 2)).toEqual([7, 8]);
+    expect(body.length).toBe(at + 32);
+    expect(backingBody('/x.wav', null).length).toBe(4 + 6);
   });
 });

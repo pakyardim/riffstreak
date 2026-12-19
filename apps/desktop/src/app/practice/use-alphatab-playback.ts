@@ -15,6 +15,8 @@ export interface AlphaTabPlaybackConfig {
   backing: BackingMode;
   /** Gain of the song's tracks, 0..1 (default 1). The metronome is not affected. */
   backingVolume?: number;
+  /** Gain of your track under a full backing, 0..1 (default 1): it plays quietly under yours. */
+  partVolume?: number;
   metronome: boolean;
   countIn: boolean;
   speed: number;
@@ -41,7 +43,8 @@ export function applyBacking(
   score: alphaTab.model.Score,
   backing: BackingMode,
   myTrack: number,
-  volume = 1
+  volume = 1,
+  partVolume = 1
 ): void {
   const tracks = score.tracks;
   if (tracks.length === 0) {
@@ -56,6 +59,10 @@ export function applyBacking(
     tracks.filter((t) => indexes.includes(t.index));
   api.changeTrackSolo(tracks, false);
   api.changeTrackVolume(tracks, volume);
+  const mine = tracks.filter((t) => t.index === myTrack);
+  if (backing === 'full' && partVolume !== 1 && mine.length > 0) {
+    api.changeTrackVolume(mine, volume * partVolume);
+  }
   const mute = byIndex(plan.mute);
   const unmute = byIndex(plan.unmute);
   if (unmute.length > 0) {
@@ -79,6 +86,7 @@ export function useAlphaTabPlayback(cfg: AlphaTabPlaybackConfig): void {
     trackIndex,
     backing,
     backingVolume = 1,
+    partVolume = 1,
     metronome,
     countIn,
     speed,
@@ -108,9 +116,9 @@ export function useAlphaTabPlayback(cfg: AlphaTabPlaybackConfig): void {
 
   useEffect(() => {
     if (api && score) {
-      applyBacking(api, score, backing, trackIndex, backingVolume);
+      applyBacking(api, score, backing, trackIndex, backingVolume, partVolume);
     }
-  }, [api, score, backing, backingVolume, trackIndex, midiVersion, playerReady]);
+  }, [api, score, backing, backingVolume, partVolume, trackIndex, midiVersion, playerReady]);
 
   useEffect(() => {
     if (!api?.tickCache) {

@@ -51,6 +51,7 @@ pub fn run() {
       song_audio::song_audio_search,
       song_audio::song_audio_prepare,
       song_audio::song_audio_file,
+      song_audio::song_audio_mix,
       song_audio::song_audio_segment,
       song_audio::song_audio_delete
     ])
